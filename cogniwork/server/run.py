@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from ..config import load_config
-from ..permissions import Mode
+from ..permissions import Mode, coerce_mode
 from ..secrets import state_dir, write_private_text
 from .app import _WS_MAX_FRAME_BYTES, create_app
 from .manager import SessionManager
@@ -150,8 +150,8 @@ def main(argv=None) -> None:
     parser.add_argument("--model", default=cfg.model)
     parser.add_argument(
         "--mode",
-        default=cfg.mode,
-        choices=["discuss", "plan", "interactive", "auto"],
+        default=coerce_mode(cfg.mode).value,
+        choices=[m.value for m in Mode],
     )
     parser.add_argument("--host", default=cfg.host)
     parser.add_argument("--port", type=int, default=cfg.port)

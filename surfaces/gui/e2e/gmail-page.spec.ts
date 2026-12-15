@@ -1,8 +1,8 @@
 // The Gmail detail page (M3.6 Step 3, UX-DECISIONS §21): multi-account with a
-// Default badge, per-account disconnect, direct one-click add (no modal — Gmail
-// has one connect mode), and the "Never show agents" filter lists.
+// Default badge, per-account disconnect, adding an account through the OAuth
+// credentials modal, and the "Never show agents" filter lists.
 import { expect } from "@playwright/test";
-import { test } from "./fixtures";
+import { connectAccount, test } from "./fixtures";
 
 async function openConnectors(page) {
   await page.goto("/");
@@ -10,33 +10,26 @@ async function openConnectors(page) {
   await page.getByRole("button", { name: "Connectors", exact: true }).click();
 }
 
-async function signInAndConnectFirstAccount(page) {
+async function openWithAccounts(page, count) {
+  for (let i = 0; i < count; i++) await connectAccount(page, "gmail");
   await openConnectors(page);
-  await page.getByTestId("account-row").click();
-  await page.getByTestId("account-sign-in").click();
-  await expect(page.getByTestId("account-row")).toContainText("Rohit", { timeout: 10_000 });
-  // gmail starts disconnected → Available row → modal → one click (mock connects instantly)
-  await page.getByTestId("connector-gmail").getByRole("button", { name: "Connect", exact: true }).click();
-  await page.getByRole("button", { name: /Connect Gmail with one click/i }).click();
-  await page.keyboard.press("Escape");
-  await expect(page.getByTestId("connector-gmail")).toContainText("rohit@gmail.com", {
-    timeout: 10_000,
-  });
 }
 
-test("connect, then add a second account from the page; first stays default", async ({
+test("two accounts: the first stays default", async ({
   page,
 }) => {
-  await signInAndConnectFirstAccount(page);
+  await openWithAccounts(page, 2);
   await page.getByTestId("connector-gmail").click();
   await expect(page.getByTestId("gmail-detail")).toBeVisible();
 
-  await page.getByTestId("add-account-btn").click();
   const rohit = page.getByTestId("gmail-account-rohit@gmail.com");
   const work = page.getByTestId("gmail-account-work@dlai.com");
   await expect(work).toBeVisible({ timeout: 10_000 });
   await expect(rohit).toContainText("Default");
   await expect(work).not.toContainText("Default");
+  await page.getByTestId("add-account-btn").click();
+  await expect(page.getByTestId("gmail-connect-modal")).toBeVisible();
+  await page.keyboard.press("Escape");
   // list row summarizes the multi-account state
   await page.getByTestId("connectors-breadcrumb").click();
   await expect(page.getByTestId("connector-gmail")).toContainText("2 accounts");
@@ -45,9 +38,8 @@ test("connect, then add a second account from the page; first stays default", as
 test("Make default moves the badge; disconnecting the default repoints it", async ({
   page,
 }) => {
-  await signInAndConnectFirstAccount(page);
+  await openWithAccounts(page, 2);
   await page.getByTestId("connector-gmail").click();
-  await page.getByTestId("add-account-btn").click();
   await expect(page.getByTestId("gmail-account-work@dlai.com")).toBeVisible({ timeout: 10_000 });
 
   await page.getByTestId("gmail-make-default-work@dlai.com").click();
@@ -60,7 +52,7 @@ test("Make default moves the badge; disconnecting the default repoints it", asyn
 });
 
 test("Never show agents: sender + label chips round-trip", async ({ page }) => {
-  await signInAndConnectFirstAccount(page);
+  await openWithAccounts(page, 1);
   await page.getByTestId("connector-gmail").click();
 
   const senders = page.getByTestId("gmail-filter-senders");

@@ -1,4 +1,4 @@
-import { fetch, httpBase } from "./client";
+import { fetch, httpBase, readJson } from "./client";
 import type { SessionInfo } from "../types";
 
 export interface MessageSource {
@@ -56,7 +56,7 @@ export async function getSessions(workspace?: string, source?: string): Promise<
   if (source) params.set("source", source);
   const q = params.toString() ? `?${params.toString()}` : "";
   const res = await fetch(`${httpBase()}/v1/sessions${q}`);
-  return (await res.json()).sessions ?? [];
+  return (await readJson(res)).sessions ?? [];
 }
 
 export async function markSessionRead(sessionId: string): Promise<{ ok: boolean; session_id: string }> {
@@ -68,7 +68,7 @@ export async function markSessionRead(sessionId: string): Promise<{ ok: boolean;
 
 export async function getSessionMessages(sessionId: string): Promise<ConversationMessage[]> {
   const res = await fetch(`${httpBase()}/v1/sessions/${sessionId}/messages`);
-  return (await res.json()).messages ?? [];
+  return (await readJson(res)).messages ?? [];
 }
 
 export async function renameSession(sessionId: string, title: string): Promise<{ ok: boolean; error?: string }> {
@@ -99,7 +99,7 @@ export async function deleteSession(sessionId: string): Promise<{ ok: boolean; e
 
 export async function getArtifacts(sessionId: string): Promise<ArtifactInfo[]> {
   const res = await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/artifacts`);
-  return (await res.json()).artifacts ?? [];
+  return (await readJson(res)).artifacts ?? [];
 }
 
 export async function readArtifact(sessionId: string, path: string): Promise<ArtifactContent> {
@@ -123,7 +123,7 @@ export async function revealArtifact(
 
 export async function getRoots(sessionId: string): Promise<RootInfo[]> {
   const res = await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/roots`);
-  return (await res.json()).roots ?? [];
+  return (await readJson(res)).roots ?? [];
 }
 
 export async function addRoot(

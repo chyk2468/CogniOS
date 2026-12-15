@@ -1,3 +1,5 @@
+import { useEscape } from "../useEscape";
+import { shortcut } from "../shortcuts";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   getPersonas,
@@ -70,6 +72,7 @@ export function Sidebar(props: Props) {
   const navigate = useNavigate();
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [appMenuOpen, setAppMenuOpen] = useState(false);
+  useEscape(() => setAppMenuOpen(false), appMenuOpen);
   const [inboxUnlocked, setInboxUnlocked] = useState(
     () => localStorage.getItem("ocw:inbox-unlocked") === "1",
   );
@@ -113,17 +116,15 @@ export function Sidebar(props: Props) {
     });
   };
 
+  useEscape(() => closeRowMenu(), !!rowMenu);
   useEffect(() => {
     if (!rowMenu) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeRowMenu();
     const onScroll = (e: Event) => {
       const t = e.target;
       if (t === document || (t instanceof Node && t.contains(rowMenu.anchor))) closeRowMenu();
     };
-    window.addEventListener("keydown", onKey);
     window.addEventListener("scroll", onScroll, true);
     return () => {
-      window.removeEventListener("keydown", onKey);
       window.removeEventListener("scroll", onScroll, true);
     };
   }, [rowMenu]);
@@ -166,6 +167,7 @@ export function Sidebar(props: Props) {
   const RECENT_PEEK = 4;
   const [recentExpanded, setRecentExpanded] = useState(false);
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  useEscape(() => setGroupMenuOpen(false), groupMenuOpen);
   const [filterPersonas] = useState<Set<string>>(new Set());
 
 
@@ -344,6 +346,23 @@ export function Sidebar(props: Props) {
     }
   }
 
+  const archivedSection = (list: SessionInfo[]) =>
+    list.length > 0 && (
+      <div className="mt-2 pt-1.5 border-t border-border">
+        <button
+          className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded text-[12px] text-faint hover:text-muted"
+          onClick={() => setShowArchived((v) => !v)}
+          aria-expanded={showArchived}
+        >
+          <Icon name={showArchived ? "chevronDown" : "chevronRight"} size={13} className="shrink-0" />
+          Archived ({list.length})
+        </button>
+        {showArchived && (
+          <div className="space-y-0.5 mt-0.5">{list.filter(matches).map((s) => renderSessionRow(s))}</div>
+        )}
+      </div>
+    );
+
   const surfaceBody = () => (
     <div className="space-y-1 px-1.5 pb-2 pt-0.5">
       {workspaceSurface ? (
@@ -447,20 +466,7 @@ export function Sidebar(props: Props) {
         </div>
       )}
 
-      {archived.length > 0 && (
-        <div className="mt-2 pt-1.5 border-t border-border">
-          <button
-            className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded text-[12px] text-faint hover:text-muted"
-            onClick={() => setShowArchived((v) => !v)}
-          >
-            <Icon name={showArchived ? "chevronDown" : "chevronRight"} size={13} className="shrink-0" />
-            Archived ({archived.length})
-          </button>
-          {showArchived && (
-            <div className="space-y-0.5 mt-0.5">{archived.filter(matches).map((s) => renderSessionRow(s))}</div>
-          )}
-        </div>
-      )}
+      {archivedSection(archived)}
     </div>
   );
 
@@ -473,7 +479,7 @@ export function Sidebar(props: Props) {
         {props.onCollapse && (
           <button
             className="nav-pin-btn w-7 h-7 grid place-items-center rounded-md text-faint hover:text-fg hover:bg-bg shrink-0"
-            title={props.collapsed ? "Dock sidebar (⌘B)" : "Collapse sidebar (⌘B)"}
+            title={`${props.collapsed ? "Dock" : "Collapse"} sidebar (${shortcut("B")})`}
             aria-label={props.collapsed ? "Dock sidebar" : "Collapse sidebar"}
             onClick={props.onCollapse}
           >
@@ -673,6 +679,11 @@ export function Sidebar(props: Props) {
                     )}
                   </>
                 )}
+                {archivedSection(
+                  props.sessions.filter(
+                    (s) => s.archived && !s.session_id.startsWith("__") && !isTelegram(s),
+                  ),
+                )}
               </div>
             )}
           </div>
@@ -703,7 +714,7 @@ export function Sidebar(props: Props) {
                   "Settings",
                   props.onManage,
                   false,
-                  <span className="text-[11px] text-faint">⌘ ,</span>,
+                  <span className="text-[11px] text-faint">{shortcut(",")}</span>,
                 )}
                 {appMenuItem("audit", "Activity", props.onOpenAudit, props.auditActive)}
                 <div className="h-px bg-line my-1 mx-2" />

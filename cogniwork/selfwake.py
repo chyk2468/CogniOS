@@ -3,9 +3,8 @@
 Converts an always-on agent into suspend/resume (event-driven, ~zero idle cost): the session
 sleeps and the runtime re-invokes it when a wake is due. Two triggers here: a **timer**
 (`sleep_for` / `sleep_until`) and **on-completion** (`wake_on` a backgrounded job). This module
-owns the wake records + the due/complete logic; the scheduler tick consumes ``due()`` /
-``complete_job()`` and resumes the session (shares the automation scheduler — see
-``PERMISSIONS-AND-INBOX.md``).
+owns the wake records + the due/complete logic; the server's wake loop
+(``SessionManager.run_wake_scheduler``) calls ``claim_due()`` and resumes the sessions.
 """
 
 from __future__ import annotations
@@ -16,6 +15,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from .jsonfile import load_rows, read_json_object, write_text_atomic
 
 KIND_TIMER = "timer"
 KIND_COMPLETION = "completion"
@@ -49,17 +50,15 @@ class WakeStore:
         self._lock = threading.Lock()
         self._wakes: dict[str, Wake] = {}
         if self.path and self.path.is_file():
-            for raw in json.loads(self.path.read_text(encoding="utf-8")).get(
-                "wakes", []
-            ):
-                w = Wake(**raw)
+            for w in load_rows(Wake, read_json_object(self.path).get("wakes")):
                 self._wakes[w.id] = w
 
     def _save(self) -> None:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        write_text_atomic(
+            self.path,
             json.dumps({"wakes": [asdict(w) for w in self._wakes.values()]}, indent=2),
             encoding="utf-8",
         )
@@ -99,21 +98,48 @@ class WakeStore:
         """Timer wakes whose fire time has passed, plus completion/event wakes marked due."""
         now = now or _now()
         out = []
-        for w in self._wakes.values():
+        for w in list(self._wakes.values()):
             if w.state != STATE_PENDING and w.state != STATE_DUE:
                 continue
             if (
-                w.kind == KIND_TIMER
-                and w.fire_at
-                and datetime.fromisoformat(w.fire_at) <= now
+                w.kind == KIND_TIMER and _timer_elapsed(w.fire_at, now)
             ) or w.kind in (KIND_COMPLETION, KIND_EVENT) and w.state == STATE_DUE:
                 out.append(w)
         return out
 
-    def complete_job(self, job_id: str) -> list[Wake]:
-        """Mark completion wakes for ``job_id`` as due (the job exited). Returns them."""
+    def claim_due(self, now: datetime | None = None) -> list[Wake]:
+        """Take every due wake, marking each fired in the same step. A resumed turn can run
+        far longer than a scheduler tick, so the claim has to precede the delivery or the
+        next tick would deliver the same wake again."""
+        with self._lock:
+            claimed = self.due(now)
+            for w in claimed:
+                w.state = STATE_FIRED
+            if claimed:
+                self._prune_fired()
+                self._save()
+        return claimed
+
+    def _prune_fired(self, keep: int = 200) -> None:
+        fired = [w.id for w in self._wakes.values() if w.state == STATE_FIRED]
+        for wake_id in fired[:-keep]:
+            del self._wakes[wake_id]
+
+    def remove_session(self, session_id: str) -> None:
+        """Drop a deleted session's wakes, so none of them can bring it back."""
+        with self._lock:
+            kept = {i: w for i, w in self._wakes.items() if w.session_id != session_id}
+            if len(kept) != len(self._wakes):
+                self._wakes = kept
+                self._save()
+
+    def complete_job(self, job_id: str, session_id: str | None = None) -> list[Wake]:
+        """Mark completion wakes for ``job_id`` as due (the job exited). Returns them.
+        Job ids are only unique within a session (``bg-1``), so the server passes one."""
         return self._mark_due(
-            lambda w: w.kind == KIND_COMPLETION and w.job_id == job_id
+            lambda w: w.kind == KIND_COMPLETION
+            and w.job_id == job_id
+            and (session_id is None or w.session_id == session_id)
         )
 
     def fire_event(self, event_key: str) -> list[Wake]:
@@ -143,10 +169,20 @@ class WakeStore:
     def pending(self, session_id: str | None = None) -> list[Wake]:
         return [
             w
-            for w in self._wakes.values()
+            for w in list(self._wakes.values())
             if w.state != STATE_FIRED
             and (session_id is None or w.session_id == session_id)
         ]
+
+
+def _timer_elapsed(fire_at: str | None, now: datetime) -> bool:
+    try:
+        when = datetime.fromisoformat(fire_at or "")
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when <= now
 
 
 def selfwake_tools(store: WakeStore, session_id: str) -> list:
@@ -162,7 +198,8 @@ def selfwake_tools(store: WakeStore, session_id: str) -> list:
 
     def sleep_until(when_iso: str, note: str = "") -> dict:
         """Suspend and wake this session at an ISO-8601 timestamp."""
-        when = datetime.fromisoformat(when_iso)
+        # Python 3.10's fromisoformat rejects the common trailing "Z".
+        when = datetime.fromisoformat(when_iso.strip().replace("Z", "+00:00"))
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
         w = store.add_timer(session_id, when, note=note)
@@ -174,8 +211,9 @@ def selfwake_tools(store: WakeStore, session_id: str) -> list:
         return {"ok": True, "wake_id": w.id, "job_id": job_id}
 
     def wake_on_event(event_key: str, note: str = "") -> dict:
-        """Suspend and wake this session when a named event (`event_key`) fires — e.g. a
-        connector/webhook signal an Ops agent watches for."""
+        """Suspend and wake this session when a messaging event (`event_key`) fires. Keys:
+        a platform name ("slack", "telegram") for any authorized message on it, or
+        "platform:chat_id" for a message in one channel or chat."""
         w = store.add_event(session_id, event_key, note=note)
         return {"ok": True, "wake_id": w.id, "event_key": event_key}
 

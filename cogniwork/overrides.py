@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from .jsonfile import read_json_object, write_text_atomic
 from .risk import RiskClass
 
 
@@ -41,7 +42,7 @@ class RiskOverrideStore:
     def _load(self) -> list[_Rule]:
         if not (self.path and self.path.is_file()):
             return []
-        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data = read_json_object(self.path)
         rules = []
         for r in data.get("rules", []):
             try:
@@ -54,7 +55,8 @@ class RiskOverrideStore:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        write_text_atomic(
+            self.path,
             json.dumps(
                 {
                     "rules": [

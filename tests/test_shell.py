@@ -181,3 +181,58 @@ def test_background_unknown_task_errors(executor):
     assert (
         "unknown task" in reg.execute("shell_task_kill", {"task_id": "bg-99"})["error"]
     )
+
+
+# -- text and multi-line handling ----------------------------------------------
+
+
+def test_unicode_survives_both_directions(executor):
+    text = "h\u00e9llo \u4e16\u754c \u2713"
+    result = executor.run(f"echo '{text}'")
+    assert result["exit_code"] == 0
+    assert text in result["output"]
+
+
+def test_unicode_from_a_background_task(executor):
+    task = executor.run_background("echo '\u4e16\u754c \u2713'")["task_id"]
+    deadline = time.monotonic() + 20
+    while executor.background_running(task) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    assert "\u4e16\u754c \u2713" in executor.background_output(task)["output"]
+
+
+def test_multiline_block_runs_and_keeps_the_session_in_sync(executor):
+    if sys.platform == "win32":
+        block = "foreach ($i in 1..2) {\n  echo \"item $i\"\n}"
+    else:
+        block = "for i in 1 2; do\n  echo \"item $i\"\ndone"
+    first = executor.run(block, timeout=20)
+    assert (first["timed_out"], first["exit_code"]) == (False, 0)
+    assert "item 1" in first["output"] and "item 2" in first["output"]
+    assert executor.run("echo next")["output"].strip() == "next"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell protocol")
+def test_powershell_syntax_error_fails_fast_instead_of_wedging(executor):
+    result = executor.run("'unterminated", timeout=20)
+    assert result["timed_out"] is False and result["exit_code"] == 1
+    assert executor.run("echo alive")["output"].strip() == "alive"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell protocol")
+def test_powershell_exit_code_is_not_stale(executor):
+    assert executor.run("cmd /c exit 3")["exit_code"] == 3
+    assert executor.run("Get-Item C:\\definitely-missing-cw")["exit_code"] == 1
+    assert executor.run("echo fine")["exit_code"] == 0
+
+
+def test_shutdown_ends_background_tasks(executor):
+    wait = "Start-Sleep 60" if sys.platform == "win32" else "sleep 60"
+    task = executor.run_background(wait)["task_id"]
+    assert executor.background_running(task)
+    executor.shutdown()
+    deadline = time.monotonic() + 10
+    while executor.background_running(task) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not executor.background_running(task)

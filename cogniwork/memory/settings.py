@@ -16,6 +16,8 @@ import json
 import threading
 from pathlib import Path
 
+from ..jsonfile import read_json_object, write_text_atomic
+
 # User Rules is a bounded settings field, not a document store: big enough for any
 # real rule list, small enough that a paste-accident (or a hostile client) can't
 # bloat every future system prompt.
@@ -28,15 +30,11 @@ class MemorySettingsStore:
         self._lock = threading.Lock()
 
     def _load(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return read_json_object(self.path)
 
     def _save(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        write_text_atomic(self.path, json.dumps(data, indent=2), encoding="utf-8")
 
     @property
     def enabled(self) -> bool:

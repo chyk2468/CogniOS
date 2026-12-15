@@ -365,8 +365,10 @@ fn voice_input_compatibility() -> (bool, String, Option<String>) {
 
 #[cfg(target_os = "windows")]
 fn voice_input_compatibility() -> (bool, String, Option<String>) {
+    use std::os::windows::process::CommandExt;
     let version = Command::new("cmd")
         .args(["/C", "ver"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flash from the GUI app
         .output()
         .ok()
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -618,6 +620,11 @@ pub fn run() {
         std::env::consts::OS
     );
 
+    // Native dictation (the `ocw_stt` crate, in this process) transcribes through the sidecar,
+    // where the speech model stays loaded. Without these it would start a new Python per clip.
+    std::env::set_var("COGNIWORK_HTTP", &http);
+    std::env::set_var("COGNIWORK_HTTP_TOKEN", &api_token);
+
     tauri::Builder::default()
         // MUST be the first plugin: when a second launch happens (e.g. the user relaunches
         // while the window is closed-to-tray), this fires in the ALREADY-running instance to
@@ -719,7 +726,7 @@ pub fn run() {
 
             // 2. Build the window, injecting the sidecar endpoints before the SPA loads.
             //    Overlay title bar (macOS): traffic lights float over the edge-to-edge UI.
-            let mut builder =
+            let builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title("CogniOS")
                     .inner_size(1360.0, 900.0)
@@ -732,15 +739,13 @@ pub fn run() {
                     .disable_drag_drop_handler()
                     .initialization_script(&inject);
             #[cfg(target_os = "macos")]
-            {
-                builder = builder
+            let builder = builder
                     .title_bar_style(tauri::TitleBarStyle::Overlay)
                     .hidden_title(true)
                     // Nudge the traffic lights down + in so they sit vertically centered in a
                     // roomier top strip, aligned with the sidebar toggle and title rather than
                     // jammed against the top edge.
                     .traffic_light_position(tauri::LogicalPosition::new(19.0, 24.0));
-            }
             let win = builder.build()?;
 
             // Close-to-tray: hide instead of quitting so the sidecar keeps running.

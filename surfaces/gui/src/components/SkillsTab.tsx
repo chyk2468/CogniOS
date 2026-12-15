@@ -188,7 +188,11 @@ export function SkillsTab({
               <div
                 role="menu"
                 className="absolute right-0 top-full mt-1.5 w-80 rounded-md2 border border-border bg-panel shadow-xl z-20 p-1.5"
-                onKeyDown={(e) => e.key === "Escape" && setAddOpen(false)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Escape") return;
+                  e.preventDefault();
+                  setAddOpen(false);
+                }}
               >
                 <button
                   role="menuitem"

@@ -152,3 +152,47 @@ class _StubProvider:
         from cogniwork.providers.base import StreamChunk
 
         yield StreamChunk(turn=self.complete())
+
+
+def test_provider_failure_falls_through_instead_of_crashing(monkeypatch):
+    """Every tier logs its failure; an undefined logger used to turn that into a NameError."""
+    import httpx
+
+    from cogniwork.web.providers import DuckDuckGoProvider
+
+    def offline(*_args, **_kwargs):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "Client", offline)
+    monkeypatch.setattr("ddgs.DDGS.text", offline)
+    assert DuckDuckGoProvider().search("anything") == []
+
+
+def test_resaving_the_provider_keeps_its_key(tmp_path):
+    from cogniwork.server.manager import SessionManager
+
+    mgr = SessionManager(workspace=tmp_path)
+    mgr.set_web_search("tavily", "placeholder")
+    mgr.set_web_search("tavily")
+    assert mgr.get_web_search()["has_key"] is True
+    mgr.set_web_search("duckduckgo")
+    assert mgr.get_web_search()["has_key"] is False
+
+
+def test_lite_results_are_parsed_when_the_library_finds_nothing(monkeypatch):
+    import httpx
+
+    from cogniwork.web.providers import DuckDuckGoProvider
+
+    page = """<table><tr><td><a class='result-link' href='//ex.com/a'>First <b>hit</b></a></td></tr>
+    <tr><td></td><td class='result-snippet'>About <b>a</b></td></tr>
+    <tr><td><a class='result-link' href='https://ex.com/b'>Second</a></td></tr></table>"""
+    real_client = httpx.Client
+    transport = httpx.MockTransport(lambda _req: httpx.Response(200, text=page))
+    monkeypatch.setattr("ddgs.DDGS.text", lambda *_a, **_k: [])
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(transport=transport, **kw))
+    found = [r.to_dict() for r in DuckDuckGoProvider().search("x")]
+    assert found == [
+        {"title": "First hit", "url": "https://ex.com/a", "snippet": "About a"},
+        {"title": "Second", "url": "https://ex.com/b", "snippet": ""},
+    ]

@@ -433,7 +433,13 @@ def _run_git(
 
     try:
         proc = subprocess.run(
-            ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
         )
     except FileNotFoundError:
         return "", "git is not installed"
@@ -822,7 +828,7 @@ def make_integration_tools(
             return {"error": f"clone failed: {git_err}"}
         # Belt and braces for the no-token-at-rest rule: header auth is
         # process-only, so nothing secret can be in the clone's config — verify.
-        config = (target / ".git" / "config").read_text()
+        config = (target / ".git" / "config").read_text(encoding="utf-8", errors="replace")
         if "AUTHORIZATION" in config or "x-access-token" in config:
             import shutil
 

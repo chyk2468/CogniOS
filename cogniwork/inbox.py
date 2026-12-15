@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .jsonfile import load_rows, read_json_object, write_text_atomic
+
 KIND_APPROVAL = "approval"
 KIND_QUESTION = "question"
 KIND_NOTIFICATION = "notification"
@@ -106,16 +108,16 @@ class InboxStore:
     # -- persistence ------------------------------------------------------------
     def _load(self) -> None:
         if self.path and self.path.is_file():
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            for raw in data.get("items", []):
-                item = InboxItem(**raw)
+            data = read_json_object(self.path)
+            for item in load_rows(InboxItem, data.get("items")):
                 self._items[item.id] = item
 
     def _save(self) -> None:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        write_text_atomic(
+            self.path,
             json.dumps({"items": [asdict(i) for i in self._items.values()]}, indent=2),
             encoding="utf-8",
         )

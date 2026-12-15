@@ -36,13 +36,13 @@ test("detail Connect opens the modal; the list pill skips navigation", async ({ 
   await openConnectors(page);
   await page.getByTestId("connector-gmail").click();
   await page.getByTestId("available-connect").click();
-  await expect(page.getByTestId("add-connection-modal")).toBeVisible();
+  await expect(page.getByTestId("gmail-connect-modal")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("add-connection-modal")).not.toBeVisible();
+  await expect(page.getByTestId("gmail-connect-modal")).not.toBeVisible();
 
   // Back on the list, the pill goes straight to the modal — no detail page.
   await page.getByTestId("connectors-breadcrumb").click();
   await page.getByTestId("connector-gmail").getByRole("button", { name: "Connect" }).click();
-  await expect(page.getByTestId("add-connection-modal")).toBeVisible();
+  await expect(page.getByTestId("gmail-connect-modal")).toBeVisible();
   await expect(page.getByTestId("available-detail")).not.toBeVisible();
 });

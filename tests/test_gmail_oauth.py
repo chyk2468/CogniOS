@@ -27,15 +27,13 @@ from __future__ import annotations
 
 import json
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from cogniwork.connectors.gmail import (
-    GmailClient,
     GmailConnectionStatus,
     InstalledAppCredentials,
-    OAuthFlowState,
     build_authorization_url,
     crypto,
     disconnect_gmail_account,
@@ -47,12 +45,10 @@ from cogniwork.connectors.gmail.oauth import (
     GMAIL_SCOPES,
     clean_expired_states,
     exchange_code,
-    fetch_account_email,
     get_and_consume_state,
     resolve_redirect_uri,
 )
 from cogniwork.connectors.integration_tools import make_integration_tools
-from cogniwork.connectors.setup import connector_list
 from cogniwork.secrets import SecretStore
 
 

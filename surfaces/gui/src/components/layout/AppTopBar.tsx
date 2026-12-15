@@ -1,3 +1,4 @@
+import { shortcut } from "../../shortcuts";
 import React from "react";
 import { Icon } from "../Icon";
 
@@ -40,8 +41,8 @@ export function AppTopBar({
             <button
               className="topbar-icon-btn nav-reveal-btn"
               onClick={onToggleNav}
-              aria-label="Expand sidebar (⌘B)"
-              title="Expand sidebar (⌘B)"
+              aria-label="Expand sidebar"
+              title={`Expand sidebar (${shortcut("B")})`}
             >
               <Icon name="sidebar" size={16} />
             </button>

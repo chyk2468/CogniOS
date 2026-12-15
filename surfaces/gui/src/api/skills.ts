@@ -1,4 +1,4 @@
-import { fetch, httpBase } from "./client";
+import { fetch, httpBase, readJson } from "./client";
 
 export interface SkillRow {
   name: string;
@@ -38,7 +38,7 @@ const jsonPost = (body: unknown, method = "POST") => ({
 export async function listSkills(workspace?: string): Promise<SkillRow[]> {
   const qs = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
   const res = await fetch(skillUrl(qs));
-  return (await res.json()).skills ?? [];
+  return (await readJson(res)).skills ?? [];
 }
 
 export async function createSkill(body: {
@@ -108,7 +108,7 @@ export async function sessionSkills(
   const res = await fetch(
     `${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/skills${qs}`,
   );
-  return (await res.json()).skills ?? [];
+  return (await readJson(res)).skills ?? [];
 }
 
 export async function setSessionSkill(

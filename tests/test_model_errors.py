@@ -84,3 +84,16 @@ def test_unrelated_errors_pass_through_raw():
         friendly_model_error("gpt-5.6-sol", RuntimeError("connection reset by peer"))
         is None
     )
+
+
+def test_ollama_failures_say_what_to_do():
+    import httpx
+    from openai import APIConnectionError
+
+    missing = Exception(
+        "Error code: 404 - {'error': {'message': \"model 'qwen3-vl:latest' not found\"}}"
+    )
+    assert "ollama pull qwen3-vl:latest" in friendly_model_error("ollama:qwen3-vl:latest", missing)
+    down = APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:11434"))
+    assert "Can't reach Ollama" in friendly_model_error("ollama:gemma4:e2b", down)
+    assert friendly_model_error("openai:gpt-5.5", down) is None

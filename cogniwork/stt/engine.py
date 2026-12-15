@@ -19,6 +19,8 @@ import soundfile as sf
 import torch
 from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
+from ..secrets import state_dir
+
 
 def _state_dir() -> Path:
     """Returns the platform-specific default state directory for CogniOS."""
@@ -48,6 +50,7 @@ def get_model_candidates() -> list[Path]:
     candidates.append(root_dir / "moonshine-tiny")
 
     # 3. Application state directory
+    candidates.append(state_dir() / "models" / "moonshine-tiny")
     candidates.append(_state_dir() / "models" / "moonshine-tiny")
 
     # 4. Standard current working directory

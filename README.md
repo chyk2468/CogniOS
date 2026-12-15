@@ -93,11 +93,23 @@ def _enabled_connector_tools(secrets: SecretStore) -> tuple[set[str], set[str]]:
   <img src="docs/images/Screenshot%202026-09-16%20101411.png" alt="Screenshot 2026-09-16 101411.png" width="48%"/>
 </p>
 
+## 🚀 Getting Started
+
+You need Python 3.10+, Node.js 22.12+ and Git LFS (for the offline voice model, about 108 MB). On Windows, run these in Git Bash:
+
+```bash
+git clone --recurse-submodules https://github.com/chyk2468/CogniOS.git
+cd CogniOS
+bash packaging/setup_dev_env.sh
+./start_cognios.bat
+```
+
+Already cloned without the submodules? Run `git submodule update --init`.
+
 ## 📁 Project Structure
 
 ```text
 CogniOS/
-├── alembic/  (4 files)
 ├── assets/  (6 files)
 ├── cogniwork/  (149 files)
 ├── docs/  (26 files)
@@ -106,7 +118,6 @@ CogniOS/
 ├── stt/  (4 files)
 ├── surfaces/  (270 files)
 ├── tests/  (93 files)
-├── alembic.ini
 ├── architecture.html
 ├── cognios-action-flow
 ├── CogniOS.txt

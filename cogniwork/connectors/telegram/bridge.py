@@ -10,31 +10,26 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import time
-import uuid
 from typing import Any, Callable, TYPE_CHECKING
 
-from ...conversations import title_from
 from ...engine import ApprovalOutcome, PermissionRequest, TurnEngine
 from ...events import Event, EventType
 from ...providers.registry import get_descriptor
-from ..base import InteractionEvent, MessageEvent, MessageSource, SendResult, SessionSource
+from ..base import InteractionEvent, MessageEvent, MessageSource, SessionSource
 
 if TYPE_CHECKING:
     from ...server.manager import SessionManager
 from .artifacts import (
-    SendArtifactRequest,
-    TelegramArtifact,
     artifact_dedup_key,
     extract_turn_artifacts,
     parse_artifact_send_intent,
     resolve_requested_artifact,
 )
-from .client import TelegramClient, split_telegram_message
-from .events import AgentProgressEvent, normalize_turn_event
+from .client import TelegramClient
+from .events import normalize_turn_event
 from .progress_adapter import TelegramProgressAdapter
-from .session_store import ModelSelection, TelegramSessionRecord, TelegramSessionStore
+from .session_store import TelegramSessionRecord, TelegramSessionStore
 
 logger = logging.getLogger("cogniwork.connectors.telegram")
 
@@ -169,12 +164,11 @@ class TelegramAgentBridge:
         user_name = src.user_name or user_id or "user"
         raw_text = (event.text or "").strip()
 
-        logger.warning("[TG-TRACE] BRIDGE_ENTER text=%r", raw_text)
         logger.info(
-            "[Telegram] BRIDGE_HANDLE_INBOUND chat_id=%s user_id=%s message=%r",
+            "[Telegram] BRIDGE_HANDLE_INBOUND chat_id=%s user_id=%s length=%d",
             chat_id,
             user_id,
-            raw_text[:80],
+            len(raw_text),
         )
 
         client = self.get_client()
@@ -212,7 +206,6 @@ class TelegramAgentBridge:
 
         cmd, cmd_args = parse_telegram_command(raw_text)
         if cmd:
-            logger.warning("[TG-TRACE] COMMAND=%r ARGS=%r", cmd, cmd_args)
             logger.info(
                 "[TelegramBridge] COMMAND_RECEIVED command=%s args=%s",
                 cmd,
@@ -223,7 +216,6 @@ class TelegramAgentBridge:
                 logger.info("[TelegramBridge] COMMAND_HANDLED command=%s", cmd)
                 return
             elif cmd in ("/model", "/models"):
-                logger.warning("[TG-TRACE] MODEL_COMMAND")
                 await self._handle_model_command(
                     client, chat_id, user_id, src.thread_id, cmd_args
                 )
@@ -272,7 +264,6 @@ class TelegramAgentBridge:
             return
 
         # 4. Normal user message -> Start new CogniOS session
-        logger.warning("[TG-TRACE] NORMAL_MESSAGE")
         logger.info(
             "[TelegramBridge] NORMAL_MESSAGE chat_id=%s user_id=%s",
             chat_id,
@@ -852,9 +843,9 @@ class TelegramAgentBridge:
         active_rec = self.store.get_active_session(chat_id)
         if active_rec and active_rec.is_active():
             text = (
-                f"⚠️ A CogniOS task is currently running.\n\n"
-                f"The model cannot be changed for the active task.\n\n"
-                f"The new model will be used for your next session."
+                "⚠️ A CogniOS task is currently running.\n\n"
+                "The model cannot be changed for the active task.\n\n"
+                "The new model will be used for your next session."
             )
             await asyncio.to_thread(client.send_message, chat_id, text, thread_id=thread_id)
             return
@@ -1199,8 +1190,8 @@ class TelegramAgentBridge:
         task = self._active_tasks.get(chat_id)
         if task and not task.done():
             reply = (
-                f"You already have a CogniOS task running in this session.\n\n"
-                f"Please wait for it to complete or use /stop to cancel it."
+                "You already have a CogniOS task running in this session.\n\n"
+                "Please wait for it to complete or use /stop to cancel it."
             )
             await asyncio.to_thread(
                 client.send_message,
@@ -1383,7 +1374,6 @@ class TelegramAgentBridge:
             )
             return
 
-        logger.warning("[TG-TRACE] TURN_START")
         logger.info("[Telegram] TURN_STARTED session_id=%s chat_id=%s", session_id, chat_id)
         final_answer: str | None = None
         turn_status = "completed"

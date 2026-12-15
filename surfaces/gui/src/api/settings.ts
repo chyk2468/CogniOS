@@ -29,6 +29,7 @@ export interface ModelSettings {
   compaction_threshold_pct?: number;
   compaction_cap_tokens?: number;
   compaction_model?: string;
+  vision_model?: string;
 }
 
 export interface PdfSettings {
@@ -62,6 +63,28 @@ export async function setCompactionSettings(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
   });
+  return res.json();
+}
+
+export async function setVisionModel(model: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch(`${httpBase()}/v1/settings/vision-model`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ vision_model: model }),
+  });
+  return res.json();
+}
+
+export interface VoiceStatus {
+  model_name: string;
+  model_installed: boolean;
+  model_bytes: number;
+  device: string;
+}
+
+export async function getVoiceStatus(): Promise<VoiceStatus> {
+  const res = await fetch(`${httpBase()}/v1/voice/status`);
+  if (!res.ok) throw new Error(`The voice service did not answer (${res.status}).`);
   return res.json();
 }
 

@@ -1,3 +1,4 @@
+import { useEscape } from "../../useEscape";
 import { useState } from "react";
 import { Icon } from "../Icon";
 import { Toggle } from "../Toggle";
@@ -21,11 +22,12 @@ export function ModeMenu({
   onUnattendedChange?: (on: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
+  useEscape(() => setOpen(false), open);
   const current = PERMISSION_OPTIONS.find((o) => o.value === mode);
   return (
-    <div className="relative">
+    <div className="relative min-w-0">
       <button
-        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-muted hover:text-fg hover:bg-bg shrink-0"
+        className="inline-flex items-center gap-1 max-w-full px-2 py-1 rounded-md text-[12px] text-muted hover:text-fg hover:bg-bg"
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -35,8 +37,8 @@ export function ModeMenu({
           (unattended ? " · approvals go to the Inbox" : "")
         }
       >
-        {current?.label || mode}
-        <Icon name="chevronDown" size={11} className="text-faint" />
+        <span className="truncate">{current?.label || mode}</span>
+        <Icon name="chevronDown" size={11} className="text-faint shrink-0" />
       </button>
       {open && (
         <>

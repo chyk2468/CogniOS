@@ -28,6 +28,7 @@ from typing import Any
 
 import aisuite as ai
 
+from ..jsonfile import read_json_object, write_text_atomic
 from ..secrets import state_dir
 from .base import _parse_skill
 
@@ -257,11 +258,8 @@ class SkillStore:
 
     # -- enable / disable (personal, survives restarts) -----------------------------
     def disabled_names(self) -> set[str]:
-        try:
-            data = json.loads(self._settings_path.read_text(encoding="utf-8"))
-            return {str(n) for n in data.get("disabled", [])}
-        except (OSError, ValueError):
-            return set()
+        data = read_json_object(self._settings_path)
+        return {str(n) for n in data.get("disabled") or []}
 
     def set_enabled(self, name: str, enabled: bool) -> None:
         name = validate_name(name)
@@ -272,7 +270,8 @@ class SkillStore:
             else:
                 disabled.add(name)
             self._settings_path.parent.mkdir(parents=True, exist_ok=True)
-            self._settings_path.write_text(
+            write_text_atomic(
+                self._settings_path,
                 json.dumps({"disabled": sorted(disabled)}, indent=2),
                 encoding="utf-8",
             )
@@ -416,10 +415,7 @@ class SessionSkillStore:
 
     def _load(self) -> None:
         if self.path and self.path.is_file():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return
+            data = read_json_object(self.path)
             self._rows = {
                 sid: {str(s): bool(v) for s, v in (row or {}).items()}
                 for sid, row in data.get("sessions", {}).items()
@@ -429,8 +425,8 @@ class SessionSkillStore:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
-            json.dumps({"sessions": self._rows}, indent=2), encoding="utf-8"
+        write_text_atomic(
+            self.path, json.dumps({"sessions": self._rows}, indent=2), encoding="utf-8"
         )
 
     def get(self, session_id: str) -> dict[str, bool]:

@@ -36,6 +36,15 @@ _NO_QUOTA = (
 def friendly_model_error(model: str, exc: Exception) -> str | None:
     """One actionable sentence for "your account can't use this model" failures, or None."""
     text = str(exc).lower()
+    if model.startswith("ollama:"):
+        name = model.split(":", 1)[1]
+        if f"model '{name.lower()}' not found" in text:
+            return (
+                f"{name} isn't installed in Ollama. Run `ollama pull {name}`, or pick a "
+                "different model."
+            )
+        if type(exc).__name__ == "APIConnectionError":
+            return "Can't reach Ollama. Start it, then retry."
     no_access = (
         f"Your account doesn't have access to {model} — new models can roll out "
         "gradually or require a plan upgrade. Pick a different model, or check "

@@ -9,11 +9,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import mimetypes
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ...events import Event

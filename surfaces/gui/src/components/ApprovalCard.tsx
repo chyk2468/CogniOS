@@ -69,10 +69,6 @@ export function SaveSkillPreview({ args }: { args: any }) {
   );
 }
 
-// A `permissions` proposal on the create_scheduled_task consent card (§25): reads are
-// disclosure lines, writes are the standing grants the approval mints.
-
-
 export function TitleText({ line }: { line: HumanLine }) {
   return (
     <span className="approval-title">
@@ -199,16 +195,14 @@ export function ApprovalCard({
   const [peek, setPeek] = useState(false);
   const title = humanizeApprovalTitle(item.name, item.args);
   const scope = scopeNote(item.name, item.args, item.category);
-  const grants: any[] = [];
   // "requires approval" is the engine's default boilerplate — only surface a real reason.
   const reason = item.reason && item.reason !== "requires approval" ? item.reason : "";
-  const offerStanding = false;
   const dock = compact ? " approval-dock" : "";
 
   // §35 compact row: routine workspace writes — one line, preview expands inline from the
-  // tool args. Standing/grant flows keep the full card (they carry §25 consent weight).
+  // tool args.
   const content = typeof item.args?.content === "string" ? item.args.content : "";
-  if (FILE_WRITES.has(item.name) && !offerStanding && !grants.length && !item.resolved) {
+  if (FILE_WRITES.has(item.name) && !item.resolved) {
     return (
       <div className={"approval approval-row" + dock} data-testid="approval-row">
         <div className="approval-row-line">
@@ -264,27 +258,9 @@ export function ApprovalCard({
       {/* save_skill (SKILLS-SPEC §5.2): the arguments ARE the review surface. */}
       {item.name === "save_skill" && <SaveSkillPreview args={item.args} />}
 
-      {grants.length > 0 && (
-        <div className="approval-grants" data-testid="approval-grants">
-          {grants.map((g, i) => (
-            <div className="approval-grant" key={i} data-access={g.access}>
-              <span className={"grant-mark" + (g.access === "write" ? " write" : "")}>
-                {g.access === "write" ? "✓" : "·"}
-              </span>
-              <span className="grant-line">
-                {TOOL_VERBS[g.tool] || g.tool} <code className="approval-tool">{g.target}</code>
-                <span className="grant-note">
-                  {g.access === "write" ? " — always allowed once you approve" : " — read-only"}
-                </span>
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
       {/* Long-tail tools: no bespoke preview — fall back to the compact args line. */}
       {!FILE_WRITES.has(item.name) &&
         !["run_shell", "send_message", "send_file", "save_skill"].includes(item.name) &&
-        !grants.length &&
         shortArgs(item.args) && <div className="approval-rest">{shortArgs(item.args)}</div>}
       {reason && <div className="approval-reason">{reason}</div>}
 

@@ -52,7 +52,7 @@ import { ChatScrollbar } from "./components/ChatScrollbar";
 import { Composer } from "./components/Composer";
 import { Markdown } from "./components/Markdown";
 import { SearchModal } from "./components/SearchModal";
-import { SessionIntro } from "./components/SessionIntro";
+import { shortcut } from "./shortcuts";
 import { FolderGate } from "./components/FolderGate";
 import { Onboarding } from "./components/Onboarding";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -262,6 +262,29 @@ export function App() {
       navBeforePreview.current = null;
     }
   }, [navCollapsed]);
+  // A narrow window has no room for the side panels next to the chat: fold them when it gets
+  // narrow and put them back when it widens. Transient, so the saved preference is untouched, and
+  // opening one by hand while narrow still works.
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const railFits = window.matchMedia("(min-width: 900px)");
+    const navFits = window.matchMedia("(min-width: 701px)");
+    const onRail = () => setRailHidden(!railFits.matches);
+    const onNav = () => {
+      let preferred = false;
+      try { preferred = localStorage.getItem(NAV_COLLAPSED_KEY) === "1"; } catch { /* default */ }
+      setNavPeek(false);
+      setNavCollapsed(!navFits.matches || preferred);
+    };
+    if (!railFits.matches) onRail();
+    if (!navFits.matches) onNav();
+    railFits.addEventListener("change", onRail);
+    navFits.addEventListener("change", onNav);
+    return () => {
+      railFits.removeEventListener("change", onRail);
+      navFits.removeEventListener("change", onNav);
+    };
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
@@ -353,6 +376,7 @@ export function App() {
   // "Run setup again" (from Settings) re-opens the wizard.
   useEffect(() => {
     const open = () => {
+      setSurface("session"); // Settings floats above the wizard and would cover it
       setOnboarding(true);
     };
     window.addEventListener("cogniwork:open-onboarding", open);
@@ -360,13 +384,23 @@ export function App() {
   }, []);
 
   const sessionRef = useRef<Session | null>(null);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  // Show a stored conversation, unless the user moved on to another one while it loaded.
+  const loadTranscript = async (id: string) => {
+    const messages = await getSessionMessages(id).catch(() => []);
+    if (sessionIdRef.current !== id) return;
+    setItems(itemsFromMessages(messages));
+    setUsage(usageFromMessages(messages));
+  };
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
 
   // Fetch ALL sessions + known projects so the sidebar can group them.
   const refreshSessions = useCallback(() => {
-    getSessions().then(setSessions).catch(() => setSessions([]));
-    getRecentWorkspaces().then(setProjects).catch(() => setProjects([]));
+    // Keep the last known lists while the server is unreachable; an empty one reads as lost chats.
+    getSessions().then(setSessions).catch(() => {});
+    getRecentWorkspaces().then(setProjects).catch(() => {});
   }, []);
 
   // initial: adopt the server's seed workspace if any, else force the gate.
@@ -577,6 +611,8 @@ export function App() {
           setConnected(true);
           if (d.model) setModel(d.model);
           if (d.mode) setMode(d.mode);
+          // Opening (or returning to) a session whose turn is still going in the background.
+          if (typeof d.running === "boolean") setRunning(d.running);
           if (d.command_trust?.required) setWorkspaceTrustRequest(d.command_trust);
           // CogniWork: adopt the server-provisioned scratch dir (only when we don't already have one).
           if (d.workspace) setWorkspace((cur) => cur || d.workspace);
@@ -767,6 +803,17 @@ export function App() {
         setConnected(true);
       },
       onClose: () => setConnected(false),
+      onReconnect: () => {
+        setStreaming("");
+        setReasoningStream("");
+        getSessionMessages(sessionId)
+          .then((messages) => {
+            if (sessionIdRef.current !== sessionId || !messages.length) return;
+            setItems(itemsFromMessages(messages));
+            setUsage(usageFromMessages(messages));
+          })
+          .catch(() => {});
+      },
     });
     sessionRef.current = session;
     return () => session.close();
@@ -940,8 +987,6 @@ export function App() {
     if (!gatesWorkspace(target)) setWorkspace(null);
     setSessionId(newId());
   };
-  // Inbox → session: the item carries its session's workspace/agent, so open it directly.
-  // UX-026: 5s top-right toast when a SCHEDULED automation run starts (never for
   // MEMORY-SPEC §5.1: undo a write the transcript just announced. A new memory is
   // deleted; an EDIT is rolled back to its previous text (deleting there would throw
   // away whatever the memory already held). The notice confirms in place either way.
@@ -954,9 +999,11 @@ export function App() {
     );
   };
 
+  // Inbox → session: the item carries its session's workspace/agent, so open it directly.
   const openSessionFromInbox = (sid: string, ws: string, ag: string) => selectSession(sid, ws, ag);
   const selectSession = async (id: string, ws: string, ag: string) => {
     setSurface("session"); // selecting a conversation always returns to the conversation view
+    if (id === sessionId) return; // already live: its socket keeps the transcript current
     setTodo([]);
     setStreaming("");
     setRunning(false);
@@ -967,14 +1014,7 @@ export function App() {
       setBranch(null);
     }
     setSessionId(id);
-    try {
-      const messages = await getSessionMessages(id);
-      setItems(itemsFromMessages(messages));
-      setUsage(usageFromMessages(messages));
-    } catch {
-      setItems([]);
-      setUsage(emptyUsage());
-    }
+    await loadTranscript(id);
   };
   const switchAgent = async (name: string) => {
     setSurface("session");
@@ -1014,14 +1054,7 @@ export function App() {
       else if (targetWorkspace) setShowGate(false);
       else setShowGate(true);
       setSessionId(target.sessionId);
-      try {
-        const messages = await getSessionMessages(target.sessionId);
-        setItems(itemsFromMessages(messages));
-        setUsage(usageFromMessages(messages));
-      } catch {
-        setItems([]);
-        setUsage(emptyUsage());
-      }
+      await loadTranscript(target.sessionId);
       return;
     }
 
@@ -1203,7 +1236,7 @@ export function App() {
           className="nav-reveal-btn"
           onClick={toggleNav}
           onMouseEnter={() => setNavPeek(true)}
-          title="Show sidebar (⌘B)"
+          title={`Show sidebar (${shortcut("B")})`}
           aria-label="Show sidebar"
         >
           <Icon name="sidebar" size={16} />
@@ -1292,13 +1325,7 @@ export function App() {
                 <div className="main-chat-viewport">
                   <div className="main-scroll" ref={scrollRef} onScroll={handleScroll}>
                     {idle ? (
-                      agent === "cogniwork" || agent === "cowork" ? (
-                        <SessionIntro
-                          sessionId={sessionId}
-                          onOpenSessionSettings={openAccess}
-                          onPrefill={prefillComposer}
-                        />
-                      ) : (
+                      agent === "cogniwork" || agent === "cowork" ? null : (
                         <div className="hero">
                           <h1 className="greeting">
                             <span className="mark">✦</span>

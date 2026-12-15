@@ -18,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .jsonfile import load_rows, read_json_object, write_text_atomic
+
 DEFAULT_INBOX = "default"
 # Embeds the item id in a delivered message. Emitted as [ow:…] since the bot's rebrand
 # to CogniOS (2026-07-22); the legacy [ocw:…] spelling stays parseable so replies to
@@ -48,9 +50,8 @@ class InboxRouting:
 
     def _load(self) -> None:
         if self.path and self.path.is_file():
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            for raw in data.get("bindings", []):
-                b = InboxBinding(**raw)
+            data = read_json_object(self.path)
+            for b in load_rows(InboxBinding, data.get("bindings")):
                 self._bindings[b.name] = b
             self._persona_default = dict(data.get("persona_default", {}))
             self._session_override = dict(data.get("session_override", {}))
@@ -59,7 +60,8 @@ class InboxRouting:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        write_text_atomic(
+            self.path,
             json.dumps(
                 {
                     "bindings": [asdict(b) for b in self._bindings.values()],

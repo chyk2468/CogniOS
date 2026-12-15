@@ -174,3 +174,19 @@ def test_ollama_models_gated_on_liveness(tmp_path, monkeypatch):
 
     monkeypatch.setattr(SessionManager, "_ollama_alive", lambda self: True)
     assert "ollama:llama3.3" in manager.get_settings()["models"]
+
+
+def test_vision_model_setting_roundtrip(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from cogniwork.server.app import create_app
+    from cogniwork.server.manager import SessionManager
+
+    monkeypatch.setenv("COGNIWORK_STATE_DIR", str(tmp_path / "state"))
+    client = TestClient(create_app(SessionManager(data_dir=tmp_path / "data")))
+    assert client.get("/v1/settings").json()["vision_model"] == ""
+    res = client.post("/v1/settings/vision-model", json={"vision_model": " gpt-4o "}).json()
+    assert res == {"ok": True, "vision_model": "gpt-4o"}
+    assert client.get("/v1/settings").json()["vision_model"] == "gpt-4o"
+    # persisted, not just held in memory
+    assert SessionManager(data_dir=tmp_path / "data").vision_model() == "gpt-4o"

@@ -150,7 +150,7 @@ def test_denied_tool_yields_error_and_continues(tmp_path):
     assert finished.data["status"] == "denied"
     assert _types(events)[-1] == EventType.TURN_END
     assert any(
-        m.get("role") == "tool" and "not executed" in m["content"]
+        m.get("role") == "tool" and "did NOT happen" in m["content"]
         for m in engine.messages
     )
 

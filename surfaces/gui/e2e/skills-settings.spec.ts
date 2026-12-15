@@ -33,7 +33,7 @@ test("skills-settings: create via the menu → name-first banner; edit persists"
   await page.getByRole("button", { name: "Save skill" }).click();
 
   // Name-first teal confirmation (§7) + the new row.
-  const status = page.getByRole("status");
+  const status = page.locator("div[role=status]");
   await expect(status).toContainText("greet-warmly");
   await expect(status).toContainText("can now use it in every conversation");
   await expect(page.getByText("Greets people warmly")).toBeVisible();
@@ -51,7 +51,7 @@ test("skills-settings: disable → amber everywhere/clean-slate banner; delete i
   await openSkills(page);
 
   await page.getByLabel("weekly-report enabled").click();
-  const status = page.getByRole("status");
+  const status = page.locator("div[role=status]");
   await expect(status).toContainText("weekly-report");
   await expect(status).toContainText("turned off everywhere");
   await expect(status).toContainText("start a new one for a completely clean slate");
@@ -61,5 +61,5 @@ test("skills-settings: disable → amber everywhere/clean-slate banner; delete i
   await expect(page.getByText("html-to-markdown")).toBeVisible(); // armed ≠ deleted
   await page.getByText("Confirm delete").click();
   await expect(page.getByText("html-to-markdown")).toHaveCount(1); // only the banner remains
-  await expect(page.getByRole("status")).toContainText("removed");
+  await expect(page.locator("div[role=status]")).toContainText("removed");
 });

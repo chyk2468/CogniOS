@@ -19,6 +19,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from ..jsonfile import load_rows, read_json_object, write_text_atomic
+
 
 @dataclass
 class ParkedMessage:
@@ -45,18 +47,16 @@ class ParkedStore:
 
     def _load(self) -> None:
         if self.path and self.path.is_file():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-                self._items = [ParkedMessage(**raw) for raw in data.get("items", [])]
-            except (OSError, ValueError, TypeError):
-                self._items = []  # a corrupt file must never block startup
+            data = read_json_object(self.path)
+            self._items = load_rows(ParkedMessage, data.get("items"))
 
     def _save(self) -> None:
         if not self.path:
             return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(
+            write_text_atomic(
+                self.path,
                 json.dumps({"items": [asdict(i) for i in self._items]}, indent=2),
                 encoding="utf-8",
             )

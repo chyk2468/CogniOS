@@ -1,3 +1,4 @@
+import { useEscape } from "../useEscape";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Attachment, SessionUsage } from "../types";
 import { isPdfFile, readFile } from "../attach";
@@ -62,6 +63,7 @@ export function Composer(props: Props) {
   const [slashIndex, setSlashIndex] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  useEscape(() => setAttachMenuOpen(false), attachMenuOpen);
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -242,6 +244,7 @@ export function Composer(props: Props) {
     const skill = prefixIntact ? pendingSkill!.name : undefined;
     const t = (skill ? text.slice(skill.length + 1) : text).trim();
     if ((!t && attachments.length === 0 && !skill) || props.running || voice.isActive) return;
+    if (!props.connected) return; // keep the draft; the socket is reconnecting
     if (needsModel) {
       props.onConnectModel?.();
       return;

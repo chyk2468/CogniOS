@@ -20,6 +20,8 @@ import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .jsonfile import load_rows, read_json_object, write_text_atomic
+
 
 @dataclass
 class MentionThread:
@@ -37,14 +39,15 @@ class MentionSessionStore:
 
     def _load(self) -> None:
         if self.path and self.path.is_file():
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            self._threads = [MentionThread(**raw) for raw in data.get("threads", [])]
+            data = read_json_object(self.path)
+            self._threads = load_rows(MentionThread, data.get("threads"))
 
     def _save(self) -> None:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        write_text_atomic(
+            self.path,
             json.dumps({"threads": [asdict(t) for t in self._threads]}, indent=2),
             encoding="utf-8",
         )

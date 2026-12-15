@@ -11,7 +11,9 @@ stored messages inline are lazily migrated to a .jsonl on first load/save.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
 import sqlite3
 import threading
 import time
@@ -19,7 +21,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .jsonfile import write_text_atomic
 from .sessions import SessionRecord
+
+logger = logging.getLogger("cogniwork.conversations")
 
 
 def _load_roots(raw: str | None) -> list[dict]:
@@ -156,11 +161,22 @@ class ConversationStore:
         path = self._file(sid)
         if not path.exists():
             return None
-        return [
-            json.loads(line)
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        lines = [line for line in raw.splitlines() if line.strip()]
+        messages = []
+        for line in lines:
+            try:
+                messages.append(json.loads(line))
+            except ValueError:
+                continue
+        if len(messages) < len(lines):
+            # A crash cut a write short. Keep the original aside and drop the broken line, so
+            # the line count matches the messages again (save() appends from that count).
+            backup = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+            shutil.copy2(path, backup)
+            self._rewrite(sid, messages)
+            logger.warning("Repaired %s; the original is %s", path.name, backup.name)
+        return messages
 
     def _count(self, sid: str) -> int:
         path = self._file(sid)
@@ -173,6 +189,9 @@ class ConversationStore:
     def _append(self, sid: str, messages: list[dict]) -> None:
         with open(self._file(sid), "a", encoding="utf-8") as f:
             f.writelines(json.dumps(m) + "\n" for m in messages)
+
+    def _rewrite(self, sid: str, messages: list[dict]) -> None:
+        write_text_atomic(self._file(sid), "".join(json.dumps(m) + "\n" for m in messages))
 
     def _backfill_counts(self) -> None:
         """One-time per session: move any inline blob into a .jsonl and persist
@@ -228,8 +247,7 @@ class ConversationStore:
             if len(record.messages) > existing:
                 self._append(sid, record.messages[existing:])
             elif len(record.messages) < existing:  # rare; not append-only
-                with open(self._file(sid), "w", encoding="utf-8") as f:
-                    f.writelines(json.dumps(m) + "\n" for m in record.messages)
+                self._rewrite(sid, record.messages)
 
             title = record.title or title_from(record.messages)
             last_msg = record.last_message or _extract_last_message(record.messages)
@@ -244,7 +262,11 @@ class ConversationStore:
                 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(session_id) DO UPDATE SET
                     workspace = excluded.workspace, model = excluded.model, mode = excluded.mode,
-                    title = COALESCE(sessions.title, excluded.title), agent = excluded.agent,
+                    title = CASE
+                        WHEN sessions.renamed = 0 AND sessions.title = 'New session'
+                        THEN excluded.title
+                        ELSE COALESCE(sessions.title, excluded.title)
+                    END, agent = excluded.agent,
                     n_msgs = excluded.n_msgs, messages = NULL, extra_roots = excluded.extra_roots,
                     grants = excluded.grants, compaction = excluded.compaction,
                     source = COALESCE(excluded.source, sessions.source, 'web'),

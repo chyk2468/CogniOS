@@ -17,6 +17,7 @@ test("no topbar opener; the Access header IS the ambient glance; expanding edits
   await expect(page.getByRole("button", { name: "Open session settings" })).toHaveCount(0);
   await expect(page.getByTestId("session-settings-row")).toHaveCount(0);
 
+  await page.getByTestId("rail-tab-access").click();
   // The trust surface is ambient: the collapsed header always shows the summary — and no
   // nudge text ever renders at rest (§23's rule carried over).
   const section = page.getByTestId("access-section");
@@ -44,6 +45,7 @@ test("+ Add a source: full catalog on focus, filter as you type → connect-in-c
 }) => {
   await page.goto("/");
   await page.getByText("Draft the launch note").first().click();
+  await page.getByTestId("rail-tab-access").click();
   await page.getByTestId("access-toggle").click();
 
   // Focusing the empty input shows the FULL catalog (FB-012) — every available connector
@@ -87,6 +89,7 @@ test("per-session mute round-trips; the summary follows", async ({ page }) => {
   await page.getByText("Draft the launch note").first().click();
 
   const section = page.getByTestId("access-section");
+  await page.getByTestId("rail-tab-access").click();
   await section.getByTestId("access-toggle").click();
   const body = page.getByRole("region", { name: "Session access" });
   // Muting Slack for this session drops it from the live summary (the fixture flips

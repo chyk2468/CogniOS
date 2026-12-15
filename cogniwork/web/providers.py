@@ -7,8 +7,11 @@ return a uniform `list[SearchResult]`; the heavy client libs are lazy-imported.
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+
+logger = logging.getLogger("cogniwork.web")
 
 _TIMEOUT = 20.0
 
@@ -69,7 +72,7 @@ class DuckDuckGoProvider(WebSearchProvider):
         # Tier 2: Try DDG Lite scraper
         try:
             import httpx
-            from bs4 import BeautifulSoup
+            import lxml.html  # ships with ddgs
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -77,19 +80,16 @@ class DuckDuckGoProvider(WebSearchProvider):
             with httpx.Client(timeout=10.0, follow_redirects=True, headers=headers) as client:
                 resp = client.post("https://lite.duckduckgo.com/lite/", data={"q": query})
                 if resp.status_code == 200:
-                    soup = BeautifulSoup(resp.text, "html.parser")
                     lite_results = []
-                    for link in soup.find_all("a", class_="result-link"):
+                    for link in lxml.html.fromstring(resp.text).find_class("result-link"):
                         href = link.get("href", "")
-                        title = link.get_text(strip=True)
-                        snippet = ""
-                        snippet_td = link.find_parent("tr")
-                        if snippet_td:
-                            next_tr = snippet_td.find_next_sibling("tr")
-                            if next_tr:
-                                snip_elem = next_tr.find("td", class_="result-snippet")
-                                if snip_elem:
-                                    snippet = snip_elem.get_text(strip=True)
+                        title = link.text_content().strip()
+                        # The snippet sits in the table row after the link's own.
+                        cells = link.xpath(
+                            "ancestor::tr[1]/following-sibling::tr[1]"
+                            "/td[contains(@class, 'result-snippet')]"
+                        )
+                        snippet = cells[0].text_content().strip() if cells else ""
                         if href and title:
                             if href.startswith("//"):
                                 href = "https:" + href
@@ -145,6 +145,7 @@ class TavilyProvider(WebSearchProvider):
             json={"api_key": self.api_key, "query": query, "max_results": max_results},
             timeout=_TIMEOUT,
         )
+        resp.raise_for_status()  # a bad key or quota must not read as "no results"
         data = resp.json()
         return [
             SearchResult(
@@ -175,6 +176,7 @@ class BraveProvider(WebSearchProvider):
             params={"q": query, "count": max_results},
             timeout=_TIMEOUT,
         )
+        resp.raise_for_status()  # a bad key or quota must not read as "no results"
         data = resp.json()
         return [
             SearchResult(

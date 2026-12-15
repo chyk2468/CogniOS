@@ -102,6 +102,22 @@ def test_wait_then_deliver_resolves():
     assert asyncio.run(run()) == ("c0de", "st4te")
 
 
+def test_newer_sign_in_replaces_the_abandoned_one():
+    async def run():
+        old = asyncio.create_task(mcp_oauth._wait_for_callback())
+        await asyncio.sleep(0)
+        mcp_oauth._expected_state = "new-state"  # the second flow opened its browser page
+        new = asyncio.create_task(mcp_oauth._wait_for_callback())
+        outcome = await asyncio.gather(old, return_exceptions=True)
+        assert "replaced by a newer sign-in" in str(outcome[0])
+        # The abandoned flow's cleanup must leave the new flow waiting, state check included.
+        assert mcp_oauth.deliver_callback("evil", "other") is False
+        assert mcp_oauth.deliver_callback("c0de", "new-state") is True
+        return await new
+
+    assert asyncio.run(run()) == ("c0de", "new-state")
+
+
 def test_state_from_url():
     url = "https://idp.example/authorize?client_id=x&state=abc123&scope=y"
     assert mcp_oauth._state_from_url(url) == "abc123"

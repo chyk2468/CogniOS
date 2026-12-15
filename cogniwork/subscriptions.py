@@ -24,6 +24,8 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .jsonfile import load_rows, read_json_object, write_text_atomic
+
 
 @dataclass
 class Subscription:
@@ -42,14 +44,15 @@ class SubscriptionStore:
 
     def _load(self) -> None:
         if self.path and self.path.is_file():
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            self._subs = [Subscription(**raw) for raw in data.get("subscriptions", [])]
+            data = read_json_object(self.path)
+            self._subs = load_rows(Subscription, data.get("subscriptions"))
 
     def _save(self) -> None:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        write_text_atomic(
+            self.path,
             json.dumps({"subscriptions": [asdict(s) for s in self._subs]}, indent=2),
             encoding="utf-8",
         )
@@ -144,7 +147,7 @@ class ChannelBuffer:
         self._names: dict[str, str] = {}  # channel address → display name ("#ocw-test")
         if self._path is not None and self._path.exists():
             try:
-                data = json.loads(self._path.read_text())
+                data = read_json_object(self._path)
                 # Current format: {"messages": {...}, "names": {...}}; the first shipped
                 # format was the bare messages dict — accept both.
                 msgs_by_chan = (
@@ -173,16 +176,15 @@ class ChannelBuffer:
         if self._path is None:
             return
         try:
-            tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(
+            write_text_atomic(
+                self._path,
                 json.dumps(
                     {
                         "messages": {c: list(m) for c, m in self._by_channel.items()},
                         "names": self._names,
                     }
-                )
+                ),
             )
-            tmp.replace(self._path)
         except OSError:
             pass  # persistence is best-effort; the in-memory buffer stays authoritative
 

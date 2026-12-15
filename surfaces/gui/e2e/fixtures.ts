@@ -342,6 +342,16 @@ const PROVIDERS = [
 ];
 
 /** Install the API + WebSocket mocks on a page. Returns handles for assertions/seed data. */
+/** Connect an account the way a finished browser consent does: the mock backend gains it and the
+ * page finds out on its next load. */
+export async function connectAccount(page: Page, connector: string, body: object = {}) {
+  await page.goto("/");
+  await page.evaluate(
+    ([name, b]) => fetch(`/v1/connectors/${name}/e2e-connect`, { method: "POST", body: JSON.stringify(b) }),
+    [connector, body] as const,
+  );
+}
+
 export async function mockApi(page: import("@playwright/test").Page) {
   const subscriptions: any[] = [
     // One existing subscription (a non-pinned session) so the Slack page's per-workspace
@@ -1277,8 +1287,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
       }
       return json({ ok: false, error: `${name} has no MCP connect path` });
     }
-    if (/\/v1\/connectors\/[^/]+\/connect-managed$/.test(p) && m === "POST") {
-      if (!CLOUD_STATE.signed_in) return json({ ok: false, error: "not signed in" });
+    if (/\/v1\/connectors\/[^/]+\/e2e-connect$/.test(p) && m === "POST") {
       // Slack managed install = add a workspace. The real flow completes in the system
       // browser; the mock installs instantly so the page's poll picks it up.
       if (p.includes("/connectors/slack/")) {

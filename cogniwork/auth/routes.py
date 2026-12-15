@@ -23,6 +23,13 @@ from .validation import (
 )
 
 SESSION_COOKIE = "ow_session"
+# The desktop webview (`tauri.localhost`) is cross-site to the sidecar (`127.0.0.1`), so
+# browsers drop our SameSite=Lax cookie there. That client asks for the session id in the
+# sign-in response body (SESSION_TRANSPORT_HEADER: "header") and then sends it explicitly:
+# as SESSION_HEADER on HTTP, and as a SESSION_PROTOCOL_PREFIX subprotocol on WebSockets.
+SESSION_HEADER = "x-cognios-session"
+SESSION_TRANSPORT_HEADER = "x-cognios-session-transport"
+SESSION_PROTOCOL_PREFIX = "session."
 GENERIC_AUTH_ERROR = "Invalid email/username or password."
 GENERIC_RECOVERY_ERROR = "Verification failed. Please try again."
 GENERIC_TOTP_ERROR = "Invalid authentication code."
@@ -106,9 +113,8 @@ class RemoveAccountBody(BaseModel):
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    # The socket peer only. There is no trusted proxy in front of this server, so honouring
+    # X-Forwarded-For would let a caller reset the sign-in rate limit at will.
     if request.client:
         return request.client.host
     return "unknown"
@@ -133,6 +139,8 @@ def _set_session_cookie(response: Response, request: Request, session_id: str) -
 def _json_with_session(
     request: Request, session_id: str, payload: dict[str, Any], *, status: int = 200
 ) -> JSONResponse:
+    if request.headers.get(SESSION_TRANSPORT_HEADER) == "header":
+        payload = {**payload, "session_token": session_id}
     resp = JSONResponse(payload, status_code=status)
     _set_session_cookie(resp, request, session_id)
     return resp
@@ -148,12 +156,12 @@ def _clear_session_cookie(response: Response, request: Request) -> None:
     )
 
 
-def _session_id_from_request(request: Request) -> str | None:
-    return request.cookies.get(SESSION_COOKIE)
+def session_id_from_request(request: Request) -> str | None:
+    return request.headers.get(SESSION_HEADER) or request.cookies.get(SESSION_COOKIE)
 
 
 def _require_session_user(request: Request, store: AuthStore) -> tuple[JSONResponse | None, Any]:
-    sid = _session_id_from_request(request)
+    sid = session_id_from_request(request)
     if not sid:
         return JSONResponse({"error": "authentication_required"}, status_code=401), None
     user = store.get_user_for_session(sid)
@@ -179,7 +187,7 @@ def create_auth_router(store: AuthStore, limiter: RateLimiter, manager: Any = No
                 "authenticated": True,
                 "user": {"id": 0, "full_name": "Dev", "username": "dev", "email": "dev@local"},
             }
-        sid = _session_id_from_request(request)
+        sid = session_id_from_request(request)
         if not sid:
             return {"authenticated": False}
         user = store.get_user_for_session(sid)
@@ -193,7 +201,7 @@ def create_auth_router(store: AuthStore, limiter: RateLimiter, manager: Any = No
         if err:
             return err
         assert user is not None
-        sid = _session_id_from_request(request)
+        sid = session_id_from_request(request)
         session_info = store.get_session_info(sid or "") if sid else None
         return JSONResponse(
             {
@@ -280,7 +288,7 @@ def create_auth_router(store: AuthStore, limiter: RateLimiter, manager: Any = No
 
     @router.post("/signout")
     def signout(request: Request) -> JSONResponse:
-        sid = _session_id_from_request(request)
+        sid = session_id_from_request(request)
         if sid:
             store.delete_session(sid)
         resp = JSONResponse({"ok": True})
@@ -485,7 +493,7 @@ def create_auth_router(store: AuthStore, limiter: RateLimiter, manager: Any = No
 def require_user(request: Request, store: AuthStore) -> JSONResponse | None:
     if auth_disabled():
         return None
-    sid = _session_id_from_request(request)
+    sid = session_id_from_request(request)
     if not sid or not store.get_user_for_session(sid):
         return JSONResponse({"error": "authentication_required"}, status_code=401)
     return None

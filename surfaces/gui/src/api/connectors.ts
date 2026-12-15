@@ -1,4 +1,4 @@
-import { fetch, httpBase } from "./client";
+import { fetch, httpBase, readJson } from "./client";
 
 export interface ConnectorField {
   key: string;
@@ -149,7 +149,7 @@ export async function connectMcpBacked(name: string): Promise<{ ok: boolean; err
 
 export async function getConnectors(): Promise<Connector[]> {
   const res = await fetch(`${httpBase()}/v1/connectors`);
-  return (await res.json()).connectors ?? [];
+  return (await readJson(res)).connectors ?? [];
 }
 
 export async function connectConnector(

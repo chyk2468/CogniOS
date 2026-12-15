@@ -1,4 +1,5 @@
-import { useRef, useEffect, ReactNode } from "react";
+import { useEscape } from "../../useEscape";
+import { useRef, ReactNode } from "react";
 import { Icon, type IconName } from "../Icon";
 import { useWindowResizable } from "./useWindowResizable";
 import { useWindowDraggable } from "./useWindowDraggable";
@@ -28,14 +29,7 @@ export function FloatingWindow({
   const contentRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
 
-  // Close on ESC key
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  useEscape(onClose);
 
   useWindowResizable({
     modalRef,

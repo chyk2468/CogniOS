@@ -1,4 +1,4 @@
-import { fetch, httpBase } from "./client";
+import { fetch, httpBase, readJson } from "./client";
 
 export interface McpServer {
   name: string;
@@ -14,7 +14,7 @@ export interface McpServer {
 
 export async function getMcpServers(): Promise<McpServer[]> {
   const res = await fetch(`${httpBase()}/v1/mcp`);
-  return (await res.json()).servers ?? [];
+  return (await readJson(res)).servers ?? [];
 }
 
 export async function addMcpServer(name: string, config: Record<string, any>) {

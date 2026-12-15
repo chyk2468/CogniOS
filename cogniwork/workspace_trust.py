@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 
+from .jsonfile import read_json_object, replace_file
 from .secrets import state_dir
 
 
@@ -51,11 +52,12 @@ class WorkspaceTrustStore:
         else:
             values.discard(canonical)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        read_json_object(self.path)  # sets a damaged file aside before we replace it
         tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
         tmp.write_text(
             json.dumps({"trusted_workspaces": sorted(values)}, indent=2) + "\n",
             encoding="utf-8",
         )
         os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        replace_file(tmp, self.path)
         return canonical

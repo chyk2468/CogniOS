@@ -1,4 +1,4 @@
-import { fetch, httpBase } from "./client";
+import { fetch, httpBase, readJson } from "./client";
 
 export interface Health {
   status: string;
@@ -27,7 +27,7 @@ export async function getHealth(): Promise<Health> {
 
 export async function getRecentWorkspaces(): Promise<RecentWorkspace[]> {
   const res = await fetch(`${httpBase()}/v1/workspaces/recent`);
-  return (await res.json()).workspaces ?? [];
+  return (await readJson(res)).workspaces ?? [];
 }
 
 export async function pickFolderViaServer(): Promise<string | null> {
@@ -60,7 +60,7 @@ export async function openWorkspace(
 
 export async function getTrustedWorkspaces(): Promise<WorkspaceCommandTrust[]> {
   const res = await fetch(`${httpBase()}/v1/workspaces/trusted`);
-  return (await res.json()).workspaces ?? [];
+  return (await readJson(res)).workspaces ?? [];
 }
 
 export async function setWorkspaceTrusted(

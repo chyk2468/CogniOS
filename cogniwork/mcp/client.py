@@ -13,6 +13,7 @@ Tool execution from the (sync) ToolRegistry bridges back here via
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -21,6 +22,16 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 
 from .config import MCPServerDef
+
+logger = logging.getLogger("cogniwork.mcp")
+
+# Generous enough for a first `npx`/`uvx` run that downloads the server, but bounded: sessions
+# wait on this before they open. Interactive sign-ins have their own, longer deadline.
+_CONNECT_TIMEOUT = 60.0
+
+
+class MCPNotConnected(RuntimeError):
+    """The named server has no live connection (never connected, dropped, or crashed)."""
 
 
 class _Conn:
@@ -36,7 +47,8 @@ class MCPManager:
     def __init__(self, secrets: Any = None) -> None:
         self._conns: dict[str, _Conn] = {}
         self._tasks: dict[str, asyncio.Task] = {}
-        self._lock = asyncio.Lock()
+        # One lock per server: a slow or hung server must not block the others.
+        self._locks: dict[str, asyncio.Lock] = {}
         # SecretStore for OAuth servers' token persistence (mcp/oauth.py); lazy default
         # so library/CLI construction without secrets keeps working.
         self._secrets = secrets
@@ -49,17 +61,29 @@ class MCPManager:
         refresh still work, but a server that insists on re-authorization raises
         InteractiveAuthRequired instead of hijacking the user's browser.
         """
-        async with self._lock:
+        async with self._locks.setdefault(server.name, asyncio.Lock()):
             existing = self._conns.get(server.name)
             if existing is not None:
                 return existing
             ready: asyncio.Future = asyncio.get_running_loop().create_future()
-            self._tasks[server.name] = asyncio.create_task(
+            task = asyncio.create_task(
                 self._serve(server, ready, interactive=interactive)
             )
-            conn = await ready  # propagates connection errors
-            self._conns[server.name] = conn
-            return conn
+            self._tasks[server.name] = task
+            try:
+                # propagates connection errors
+                return await asyncio.wait_for(
+                    ready, None if interactive else _CONNECT_TIMEOUT
+                )
+            except asyncio.TimeoutError as exc:
+                task.cancel()
+                raise TimeoutError(
+                    f"MCP server '{server.name}' did not respond within "
+                    f"{_CONNECT_TIMEOUT:.0f}s"
+                ) from exc
+            except asyncio.CancelledError:
+                task.cancel()
+                raise
 
     async def tools(self, server: MCPServerDef) -> list[Any]:
         return (await self.ensure(server)).tools
@@ -69,25 +93,45 @@ class MCPManager:
     ) -> Any:
         conn = self._conns.get(name)
         if conn is None:
-            raise RuntimeError(f"MCP server not connected: {name}")
-        result = await conn.session.call_tool(tool, arguments or {})
+            raise MCPNotConnected(f"MCP server not connected: {name}")
+        try:
+            result = await conn.session.call_tool(tool, arguments or {})
+        except Exception as exc:
+            if _connection_lost(exc):
+                # Never retried here: the server may have acted before it died. Dropping the
+                # dead connection lets the next call start a fresh one.
+                await self.drop(name)
+                raise MCPNotConnected(
+                    f"MCP server '{name}' disconnected during the call"
+                ) from exc
+            raise
         return _result_payload(result)
 
-    async def aclose(self) -> None:
-        for conn in self._conns.values():
+    def connected(self, name: str) -> bool:
+        return name in self._conns
+
+    async def drop(self, name: str) -> None:
+        """Close one server's connection, if any (its config changed, or it died)."""
+        conn = self._conns.pop(name, None)
+        task = self._tasks.pop(name, None)
+        if conn is not None:
             conn.shutdown.set()
-        for task in list(self._tasks.values()):
-            try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=5)
-            except (asyncio.TimeoutError, Exception):
+        elif task is not None:
+            task.cancel()  # still connecting
+        if task is not None:
+            await asyncio.wait({task}, timeout=5)
+            if not task.done():
                 task.cancel()
-        self._conns.clear()
-        self._tasks.clear()
+
+    async def aclose(self) -> None:
+        names = {*self._conns, *self._tasks}
+        await asyncio.gather(*(self.drop(name) for name in names))
 
     # -- per-server lifecycle (one task owns enter+exit) ------------------------
     async def _serve(
         self, server: MCPServerDef, ready: asyncio.Future, *, interactive: bool = False
     ) -> None:
+        conn: _Conn | None = None
         try:
             async with AsyncExitStack() as stack:
                 if server.transport == "http":
@@ -129,15 +173,40 @@ class MCPManager:
                 await session.initialize()
                 listed = await session.list_tools()
                 conn = _Conn(session, list(listed.tools))
-                if not ready.done():
-                    ready.set_result(conn)
+                if ready.done():
+                    return  # the caller gave up waiting
+                self._conns[server.name] = conn
+                ready.set_result(conn)
                 await conn.shutdown.wait()
+        except asyncio.CancelledError:
+            if not ready.done():
+                ready.set_exception(
+                    MCPNotConnected(f"connecting to MCP server '{server.name}' was cancelled")
+                )
+            raise
         except Exception as exc:  # connection / init failure
             if not ready.done():
                 ready.set_exception(exc)
+            else:
+                logger.warning("mcp server %s closed with an error: %s", server.name, exc)
         finally:
-            self._conns.pop(server.name, None)
-            self._tasks.pop(server.name, None)
+            # Only our own entries: a replacement may already be registered under this name.
+            if conn is not None and self._conns.get(server.name) is conn:
+                del self._conns[server.name]
+            if self._tasks.get(server.name) is asyncio.current_task():
+                del self._tasks[server.name]
+
+
+def _connection_lost(exc: Exception) -> bool:
+    """Whether a failed call means the transport is gone, not that the tool errored."""
+    import anyio
+    from mcp.shared.exceptions import McpError
+
+    if isinstance(exc, McpError):
+        return getattr(exc.error, "code", None) == -32000  # CONNECTION_CLOSED
+    return isinstance(
+        exc, (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
+    )
 
 
 def _result_payload(result: Any) -> Any:

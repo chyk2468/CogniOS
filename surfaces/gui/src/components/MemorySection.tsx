@@ -238,7 +238,10 @@ function MemoryRow({ entry, onChanged }: { entry: MemoryEntry; onChanged: () => 
               e.preventDefault();
               void save();
             }
-            if (e.key === "Escape") setEditing(false);
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setEditing(false);
+            }
           }}
         />
         <div className="flex items-center gap-2.5 mt-1.5">

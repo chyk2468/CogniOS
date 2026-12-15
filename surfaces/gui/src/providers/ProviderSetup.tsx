@@ -159,7 +159,13 @@ export function useProviderSetup(opts?: { onSaved?: () => void }): ProviderSetup
       setVerify({ state: "error", msg: res.error || "couldn't verify" });
       return false;
     }
-    if (dirty || !info?.configured) await setProvider(sel, fields).catch(() => {});
+    if (dirty || !info?.configured) {
+      const saved = await setProvider(sel, fields).catch(() => ({ ok: false, error: "unreachable" }));
+      if (!saved.ok) {
+        setVerify({ state: "error", msg: saved.error || "couldn't save" });
+        return false;
+      }
+    }
     if (!info?.needs_key) setKeylessOk((s) => new Set(s).add(sel));
     setVerify({ state: "ok" });
     setDirty(false);

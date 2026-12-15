@@ -731,7 +731,10 @@ fn transcribe_samples(samples: &[f32]) -> Result<String, String> {
     if let Ok(http_base) = std::env::var("COGNIWORK_HTTP") {
         if let Ok(wav_data) = fs::read(&temp_wav) {
             let url = format!("{http_base}/v1/voice/transcribe");
-            let req = ureq::post(&url).set("Content-Type", "audio/wav");
+            let mut req = ureq::post(&url).set("Content-Type", "audio/wav");
+            if let Ok(token) = std::env::var("COGNIWORK_HTTP_TOKEN") {
+                req = req.set("X-CogniOS-Token", &token);
+            }
             if let Ok(resp) = req.send_bytes(&wav_data) {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     if let Some(text) = json.get("text").and_then(|t| t.as_str()) {
@@ -747,8 +750,14 @@ fn transcribe_samples(samples: &[f32]) -> Result<String, String> {
     let py_bin = find_python_executable()
         .ok_or_else(|| "Python executable not found for STT transcription.".to_string())?;
 
-    let output = ProcessCommand::new(&py_bin)
-        .args(["-m", "cogniwork.stt.transcribe", temp_wav.to_str().unwrap_or_default()])
+    let mut command = ProcessCommand::new(&py_bin);
+    command.args(["-m", "cogniwork.stt.transcribe", temp_wav.to_str().unwrap_or_default()]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = command
         .output()
         .map_err(|e| format!("Failed to run Moonshine STT transcription: {e}"))?;
 

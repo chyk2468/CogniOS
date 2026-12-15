@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEscape } from "../useEscape";
+import { useState } from "react";
 import { Icon } from "./Icon";
 
 // A form-styled custom select (the native <select> can't carry status dots or sub-lines and
@@ -24,12 +25,7 @@ export function SelectMenu({
   ariaLabel: string;
 }) {
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
+  useEscape(() => setOpen(false), open);
   const current = options.find((o) => o.value === value);
 
   return (

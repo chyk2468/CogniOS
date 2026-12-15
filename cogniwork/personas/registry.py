@@ -22,6 +22,7 @@ from ..agents.base import Agent
 from ..agents.chat import chat_agent
 from ..agents.code import CODE_CAPABILITIES, code_agent
 from ..agents.cogniwork import COGNIWORK_CAPABILITIES, cogniwork_agent
+from ..jsonfile import read_json_object, write_text_atomic
 from .manifest import PersonaManifest, load_manifest_file
 
 DEFAULT_PERSONA_ID = "cogniwork"
@@ -190,7 +191,7 @@ class PersonaRegistry:
 
     def _load_state(self) -> None:
         if self.state_path and self.state_path.is_file():
-            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            data = read_json_object(self.state_path)
             self._enabled = dict(data.get("enabled", {}))
             self._surfaced = dict(data.get("surfaced", {}))
             self._default = data.get("default", DEFAULT_PERSONA_ID)
@@ -199,7 +200,8 @@ class PersonaRegistry:
         if not self.state_path:
             return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(
+        write_text_atomic(
+            self.state_path,
             json.dumps(
                 {
                     "enabled": self._enabled,

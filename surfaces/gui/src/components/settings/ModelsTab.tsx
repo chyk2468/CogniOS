@@ -1,8 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   getSettings,
+  getVoiceStatus,
+  setCompactionSettings,
   setDefaultModel,
+  setPdfSettings,
+  setVisionModel,
   type ModelSettings,
+  type VoiceStatus,
 } from "../../api";
 import { ModelChecklist } from "../ModelChecklist";
 import { ProviderCards, ProviderForm, useProviderSetup } from "../../providers/ProviderSetup";
@@ -17,10 +22,6 @@ export function ModelsTab() {
   const [settings, setSettings] = useState<ModelSettings | null>(null);
   const refreshSettings = () => getSettings().then(setSettings).catch(() => setSettings(null));
   const ps = useProviderSetup({ onSaved: refreshSettings });
-
-  const [utilityModel, setUtilityModel] = useState<string>("");
-  const [visionEnabled, setVisionEnabled] = useState<boolean>(true);
-  const [visionModel, setVisionModel] = useState<string>("");
 
   useEffect(() => {
     refreshSettings();
@@ -90,7 +91,6 @@ export function ModelsTab() {
 
   return (
     <div className="space-y-4">
-      {/* 1. Default Chat Model Card */}
       <div className={CARD}>
         <h2 className="text-[14px] font-semibold text-fg flex items-center gap-2 mb-1">
           <Icon name="chat" size={15} className="text-accent" />
@@ -115,110 +115,258 @@ export function ModelsTab() {
         </div>
       </div>
 
-      {/* 2. Utility Model Card */}
-      <div className={CARD}>
-        <h2 className="text-[14px] font-semibold text-fg flex items-center gap-2 mb-1">
-          <Icon name="sliders" size={15} className="text-accent" />
-          Utility Model
-          <span className="text-[11px] font-normal text-muted ml-1">(Local / Fast)</span>
-        </h2>
-        <div className="text-[12px] text-muted mb-3 leading-relaxed">
-          Runs background tasks (context compaction, auto-titling, memory retrieval) on a fast/local model.
-        </div>
-        <div className="flex items-center gap-3">
-          <label className={LABEL}>Utility Model</label>
-          <select
-            className={SELECT}
-            value={utilityModel}
-            onChange={(e) => setUtilityModel(e.target.value)}
-          >
-            <option value="">Same as primary chat model (default)</option>
-            {availableModels.map((m) => (
-              <option key={m} value={m}>
-                {modelLabels[m] || m}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+      <ContextCompactionCard settings={settings} models={availableModels} labels={modelLabels} />
+      <VisionModelCard settings={settings} models={availableModels} labels={modelLabels} />
+      <TokenSavingsCard settings={settings} />
 
-      {/* 3. Vision Model Card */}
-      <div className={CARD}>
-        <div className="flex items-center justify-between mb-1">
-          <h2 className="text-[14px] font-semibold text-fg flex items-center gap-2">
-            <Icon name="sparkle" size={15} className="text-accent" />
-            Vision Model
-          </h2>
-          <label className="flex items-center gap-2 text-[12px] text-muted cursor-pointer select-none">
-            <input
-              type="checkbox"
-              className="accent-accent"
-              checked={visionEnabled}
-              onChange={(e) => setVisionEnabled(e.target.checked)}
-            />
-            Enabled
-          </label>
-        </div>
-        <div className="text-[12px] text-muted mb-3 leading-relaxed">
-          Analyze image attachments with a vision-capable model.
-        </div>
-        {visionEnabled && (
-          <div className="flex items-center gap-3">
-            <label className={LABEL}>Vision Model</label>
-            <select
-              className={SELECT}
-              value={visionModel}
-              onChange={(e) => setVisionModel(e.target.value)}
-            >
-              <option value="">Auto-detect from primary model</option>
-              {availableModels.map((m) => (
-                <option key={m} value={m}>
-                  {modelLabels[m] || m}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
+      <SpeechModelCard />
 
-      {/* 4. Speech-to-Text / Voice Model Card */}
-      <div className={CARD}>
-        <div className="flex items-center justify-between mb-1">
-          <h2 className="text-[14px] font-semibold text-fg flex items-center gap-2">
-            <Icon name="mic" size={15} className="text-accent" />
-            Speech-to-Text Model
-            <span className="text-[11px] font-normal text-muted ml-1">(Local Offline STT)</span>
-          </h2>
-          <span className="text-[11px] px-2 py-0.5 rounded-md bg-accent/20 text-accent font-medium">
-            ● Active
-          </span>
-        </div>
-        <div className="text-[12px] text-muted mb-3 leading-relaxed">
-          Local, privacy-preserving speech recognition engine for composer dictation and voice commands.
-        </div>
-        <div className="p-3 rounded-md bg-bg border border-border flex items-center justify-between flex-wrap gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold text-fg flex items-center gap-2">
-              <span>Moonshine Tiny (English)</span>
-              <span className="text-[11px] font-normal text-faint">Useful Sensors</span>
-            </div>
-            <div className="text-[11.5px] text-muted mt-0.5">
-              27M Parameters · ~108 MB SafeTensors · 16 kHz Mono · 100% On-Device
-            </div>
-          </div>
-          <span className="text-[11.5px] text-muted font-mono bg-panel px-2.5 py-1 rounded border border-border shrink-0">
-            Local SafeTensors
-          </span>
-        </div>
-      </div>
-
-      {/* 5. Provider Keys & Connection Grid */}
       <div className={CARD}>
         <div className={SEC_H + " mb-2.5"}>Providers &amp; API Keys</div>
         <div className="text-[12px] text-muted mb-3 leading-relaxed">
           Click any provider to set up API keys or manage active models.
         </div>
         <ProviderCards ps={ps} tp="set" gridClass="grid grid-cols-2 xl:grid-cols-3 gap-2.5" lastUsed />
+      </div>
+    </div>
+  );
+}
+
+interface CardProps {
+  settings: ModelSettings;
+  models: string[];
+  labels: Record<string, string>;
+}
+
+const NUMBER =
+  "w-28 px-2 py-1.5 rounded-md border border-border bg-bg text-[13px] text-fg outline-none focus:border-accent";
+const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(Math.round(n), max));
+
+function ModelOptions({ models, labels }: { models: string[]; labels: Record<string, string> }) {
+  return (
+    <>
+      {models.map((m) => (
+        <option key={m} value={m}>
+          {labels[m] || m}
+        </option>
+      ))}
+    </>
+  );
+}
+
+/** A number box that lets you type freely and saves each value that is in range. */
+function NumberSetting({
+  label,
+  unit,
+  testId,
+  value,
+  min,
+  max,
+  onSave,
+}: {
+  label: string;
+  unit: string;
+  testId: string;
+  value: number;
+  min: number;
+  max: number;
+  onSave: (n: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  const change = (text: string) => {
+    setDraft(text);
+    const n = Number(text);
+    if (text && n >= min && n <= max) onSave(Math.round(n));
+  };
+  return (
+    <div className="flex items-center gap-3">
+      <label className={LABEL} htmlFor={testId}>{label}</label>
+      <input
+        id={testId}
+        data-testid={testId}
+        type="number"
+        min={min}
+        max={max}
+        className={NUMBER}
+        value={draft}
+        onChange={(e) => change(e.target.value)}
+        onBlur={() => {
+          const n = draft ? clamp(Number(draft) || min, min, max) : value;
+          if (String(n) !== draft) change(String(n));
+        }}
+      />
+      <span className="text-[12px] text-muted">{unit}</span>
+    </div>
+  );
+}
+
+function ContextCompactionCard({ settings, models, labels }: CardProps) {
+  const [model, setModel] = useState(settings.compaction_model ?? "");
+  return (
+    <div className={CARD} data-testid="compaction-card">
+      <h2 className="text-[14px] font-semibold text-fg flex items-center gap-2 mb-1">
+        <Icon name="sliders" size={15} className="text-accent" />
+        Context compaction
+      </h2>
+      <div className="text-[12px] text-muted mb-3 leading-relaxed">
+        Long conversations are summarized before they outgrow the model. The utility model writes
+        those summaries and new chat titles; a small or local one saves tokens.
+      </div>
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-3">
+          <label className={LABEL} htmlFor="compaction-model">Utility model</label>
+          <select
+            id="compaction-model"
+            data-testid="compaction-model"
+            className={SELECT}
+            value={model}
+            onChange={(e) => {
+              setModel(e.target.value);
+              void setCompactionSettings({ compaction_model: e.target.value });
+            }}
+          >
+            <option value="">Same as the chat model</option>
+            <ModelOptions models={models} labels={labels} />
+          </select>
+        </div>
+        <NumberSetting
+          label="Compact at"
+          unit="% of the context window"
+          testId="compaction-threshold"
+          value={Math.round((settings.compaction_threshold_pct ?? 0.8) * 100)}
+          min={10}
+          max={95}
+          onSave={(n) => void setCompactionSettings({ compaction_threshold_pct: n / 100 })}
+        />
+        <NumberSetting
+          label="Never exceed"
+          unit="tokens"
+          testId="compaction-cap"
+          value={settings.compaction_cap_tokens ?? 250_000}
+          min={10_000}
+          max={2_000_000}
+          onSave={(n) => void setCompactionSettings({ compaction_cap_tokens: n })}
+        />
+      </div>
+    </div>
+  );
+}
+
+function VisionModelCard({ settings, models, labels }: CardProps) {
+  const [model, setModel] = useState(settings.vision_model ?? "");
+  return (
+    <div className={CARD} data-testid="vision-card">
+      <h2 className="text-[14px] font-semibold text-fg flex items-center gap-2 mb-1">
+        <Icon name="sparkle" size={15} className="text-accent" />
+        Vision model
+      </h2>
+      <div className="text-[12px] text-muted mb-3 leading-relaxed">
+        When the chat model can&rsquo;t see images, this model describes them for it. Pick one that
+        accepts images; they are sent to its provider.
+      </div>
+      <div className="flex items-center gap-3">
+        <label className={LABEL} htmlFor="vision-model">Vision model</label>
+        <select
+          id="vision-model"
+          data-testid="vision-model"
+          className={SELECT}
+          value={model}
+          onChange={(e) => {
+            setModel(e.target.value);
+            void setVisionModel(e.target.value);
+          }}
+        >
+          <option value="">Off (only the chat model reads images)</option>
+          <ModelOptions models={models} labels={labels} />
+        </select>
+      </div>
+    </div>
+  );
+}
+
+const PDF_MODES = [
+  { value: "text", label: "Extract text" },
+  { value: "images", label: "Send page images" },
+] as const;
+
+function TokenSavingsCard({ settings }: { settings: ModelSettings }) {
+  const [mode, setMode] = useState(settings.pdf_fallback ?? "text");
+  return (
+    <div className={CARD} data-testid="token-savings-card">
+      <h2 className="text-[14px] font-semibold text-fg flex items-center gap-2 mb-1">
+        <Icon name="file" size={15} className="text-accent" />
+        Token savings
+      </h2>
+      <div className="text-[12px] text-muted mb-3 leading-relaxed">
+        How PDFs reach a model that can&rsquo;t read them directly, and the largest PDF you can attach.
+      </div>
+      <div className="space-y-2.5">
+        <div className="seg" data-testid="pdf-fallback" role="group" aria-label="PDF handling">
+          {PDF_MODES.map((m) => (
+            <button
+              key={m.value}
+              className={mode === m.value ? "active" : ""}
+              aria-pressed={mode === m.value}
+              onClick={() => {
+                setMode(m.value);
+                void setPdfSettings({ pdf_fallback: m.value });
+              }}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        <NumberSetting
+          label="Page limit"
+          unit="pages"
+          testId="pdf-max-pages"
+          value={settings.pdf_max_pages ?? 20}
+          min={1}
+          max={100}
+          onSave={(n) => void setPdfSettings({ pdf_max_pages: n })}
+        />
+        <NumberSetting
+          label="Size limit"
+          unit="MB"
+          testId="pdf-max-mb"
+          value={settings.pdf_max_mb ?? 10}
+          min={1}
+          max={10}
+          onSave={(n) => void setPdfSettings({ pdf_max_mb: n })}
+        />
+      </div>
+    </div>
+  );
+}
+
+function SpeechModelCard() {
+  const [status, setStatus] = useState<VoiceStatus | null | "error">(null);
+  useEffect(() => {
+    getVoiceStatus()
+      .then(setStatus)
+      .catch(() => setStatus("error"));
+  }, []);
+  const known = status !== null && status !== "error";
+  return (
+    <div className={CARD}>
+      <div className="flex items-center justify-between mb-1">
+        <h2 className="text-[14px] font-semibold text-fg flex items-center gap-2">
+          <Icon name="mic" size={15} className="text-accent" />
+          Speech-to-text model
+        </h2>
+        <span className="text-[12px] text-muted" data-testid="speech-model-state">
+          {status === null
+            ? "Checking…"
+            : status === "error"
+              ? "Status unavailable"
+              : status.model_installed
+                ? "Installed"
+                : "Not downloaded"}
+        </span>
+      </div>
+      <div className="text-[12px] text-muted leading-relaxed">
+        {known ? `${status.model_name} runs on this computer.` : "Dictation runs on this computer."} Test
+        it under Voice input.
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { useEscape } from "../../useEscape";
 import { useEffect, useRef, useState } from "react";
 import { getConnectors, startGmailOAuth, type Connector } from "../../api";
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
@@ -19,11 +20,7 @@ export function GmailConnectModal({ c, accountHint, onClose, onConnected }: Prop
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(onClose);
 
   // Poll for completion when waiting for browser authorization
   useEffect(() => {

@@ -24,7 +24,7 @@ from cogniwork.connectors.telegram import (
     split_telegram_message,
 )
 from cogniwork.connectors.tool_defs import tool_dicts
-from cogniwork.engine import ApprovalOutcome, Event, EventType
+from cogniwork.engine import Event, EventType
 from cogniwork.providers import AssistantTurn, ModelCapabilities, ProviderClient, ToolCall
 from cogniwork.server.manager import SessionManager
 
@@ -2286,3 +2286,15 @@ async def test_telegram_tool_send_file_chat_isolation(tmp_path, monkeypatch):
 
 
 
+
+
+@pytest.mark.asyncio
+async def test_throttled_progress_update_is_delivered_after_the_interval():
+    client = FakeTelegramClient()
+    adapter = TelegramProgressAdapter(client, "12345", update_interval=0.1, mode="edit")
+    await adapter.start("started")
+    # Arrives inside the throttle window, with no later event to push it out.
+    await adapter.on_progress_event(AgentProgressEvent("s1", "reading", "📖 Reading source"))
+    assert client.edited_messages == []
+    await asyncio.sleep(0.4)
+    assert any("Reading source" in m["text"] for m in client.edited_messages)

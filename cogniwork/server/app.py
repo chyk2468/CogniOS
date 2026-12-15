@@ -11,6 +11,7 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import os
 import re
 import secrets
@@ -23,6 +24,8 @@ from typing import Any
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+
+logger = logging.getLogger("cogniwork.server")
 
 # Origins allowed to talk to the local sidecar. It binds to 127.0.0.1, but a page in the
 # user's own browser can still reach loopback — so without an origin gate, any website they
@@ -132,7 +135,7 @@ def _browser_page(
         "</style></head><body>"
         '<div class="card"><div class="mark"><i></i>CogniOS</div>'
         f"{icon}<h1>{_html.escape(title)}</h1><p>{_html.escape(detail)}</p>{err}</div>"
-        '<div class="foot">Served locally by CogniOS on your Mac</div>'
+        '<div class="foot">Served locally by CogniOS on your computer</div>'
         "</body></html>"
     )
 
@@ -160,7 +163,13 @@ from ..attachments import (
     build_user_content,
 )
 from ..auth.rate_limit import RateLimiter
-from ..auth.routes import SESSION_COOKIE, auth_disabled, create_auth_router
+from ..auth.routes import (
+    SESSION_COOKIE,
+    SESSION_PROTOCOL_PREFIX,
+    auth_disabled,
+    create_auth_router,
+    session_id_from_request,
+)
 from ..auth.store import AuthStore
 from ..engine import ApprovalOutcome
 from ..secrets import state_dir as _state_dir
@@ -183,8 +192,13 @@ def create_app(manager: SessionManager) -> FastAPI:
             import traceback
 
             traceback.print_exc()
-        yield
-        await manager.aclose()  # stop gateway + close MCP connections on shutdown
+        wake_scheduler = asyncio.create_task(manager.run_wake_scheduler())
+        try:
+            yield
+        finally:
+            wake_scheduler.cancel()
+            # stop gateway and turns, close MCP connections and shells
+            await manager.aclose()
 
     app = FastAPI(title="cogniwork", version="0.0.0", lifespan=lifespan)
     api_token = os.environ.get("COGNIWORK_API_TOKEN") or os.environ.get("COWORKER_API_TOKEN", "")
@@ -197,7 +211,6 @@ def create_app(manager: SessionManager) -> FastAPI:
         "/mcp/oauth/callback",
         "/oauth/callback",
         "/v1/connectors/gmail/oauth/callback",
-        "/v1/voice/transcribe",
     }
     public_auth_paths = {
         "/v1/auth/status",
@@ -208,6 +221,8 @@ def create_app(manager: SessionManager) -> FastAPI:
         "/v1/auth/forgot-password/verify-pet",
         "/v1/auth/forgot-password/verify-totp",
         "/v1/auth/forgot-password/reset",
+        # The desktop shell's native dictation calls this from Rust: it holds the sidecar
+        # token (still required above) but not the owner's browser session.
         "/v1/voice/transcribe",
     }
 
@@ -216,29 +231,34 @@ def create_app(manager: SessionManager) -> FastAPI:
         return bool(
             api_token
             and provided
-            and secrets.compare_digest(provided, api_token)
+            and _same_secret(provided, api_token)
         )
 
     def _websocket_authenticated(ws: WebSocket) -> bool:
         if not api_token:
             return True
-        protocols = {
-            part.strip()
-            for part in ws.headers.get("sec-websocket-protocol", "").split(",")
-            if part.strip()
-        }
-        return any(secrets.compare_digest(part, api_token) for part in protocols)
+        # Browsers can't set headers on a WebSocket, so the webview offers the token as a
+        # subprotocol; the Vite dev proxy adds the header instead.
+        offered = [ws.headers.get("x-cognios-token", ""), *_ws_protocols(ws)]
+        return any(_same_secret(part, api_token) for part in offered if part)
 
     def _user_authenticated(request: Request) -> bool:
         if auth_disabled():
             return True
-        sid = request.cookies.get(SESSION_COOKIE)
+        sid = session_id_from_request(request)
         return bool(sid and auth_store.get_user_for_session(sid))
 
     def _websocket_user_authenticated(ws: WebSocket) -> bool:
         if auth_disabled():
             return True
-        sid = ws.cookies.get(SESSION_COOKIE)
+        sid = next(
+            (
+                part.removeprefix(SESSION_PROTOCOL_PREFIX)
+                for part in _ws_protocols(ws)
+                if part.startswith(SESSION_PROTOCOL_PREFIX)
+            ),
+            None,
+        ) or ws.cookies.get(SESSION_COOKIE)
         return bool(sid and auth_store.get_user_for_session(sid))
 
     @app.middleware("http")
@@ -394,7 +414,9 @@ def create_app(manager: SessionManager) -> FastAPI:
     async def resolve_inbox_item(item_id: str, body: dict) -> dict[str, Any]:
         # Idempotent + first-responder-wins: ok=False means it was already resolved elsewhere.
         # Routes through resolve_inbox so a restart-orphaned prompt durably resumes its turn.
-        ok = await manager.resolve_inbox(item_id, str(body.get("resolution", "deny")))
+        ok = await manager.resolve_inbox(
+            item_id, str(body.get("resolution", "deny")), wait=False
+        )
         return {"ok": ok}
 
     @app.get("/v1/subscriptions")
@@ -802,20 +824,26 @@ def create_app(manager: SessionManager) -> FastAPI:
         return {"servers": manager.list_mcp()}
 
     @app.post("/v1/mcp")
-    def mcp_add(body: dict) -> dict[str, Any]:
+    async def mcp_add(body: dict) -> dict[str, Any]:
         name = body.get("name")
         config = body.get("config")
         if not name or not isinstance(config, dict):
             return {"ok": False, "error": "name and config required"}
-        return manager.add_mcp(name, config)
+        result = manager.add_mcp(name, config)
+        await manager.mcp.drop(name)  # a live connection would keep the old config
+        return result
 
     @app.patch("/v1/mcp/{name}")
-    def mcp_patch(name: str, body: dict) -> dict[str, Any]:
-        return manager.patch_mcp(name, body or {})
+    async def mcp_patch(name: str, body: dict) -> dict[str, Any]:
+        result = manager.patch_mcp(name, body or {})
+        await manager.mcp.drop(name)
+        return result
 
     @app.delete("/v1/mcp/{name}")
-    def mcp_delete(name: str) -> dict[str, Any]:
-        return manager.delete_mcp(name)
+    async def mcp_delete(name: str) -> dict[str, Any]:
+        result = manager.delete_mcp(name)
+        await manager.mcp.drop(name)
+        return result
 
     @app.get("/v1/mcp/{name}/tools")
     async def mcp_tools(name: str) -> dict[str, Any]:
@@ -827,7 +855,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         # browser and waits on the loopback callback — that can take minutes, so it
         # runs as a background task; the GUI polls /v1/mcp for the status flip
         # (authorizing → connected | needs_auth + last_error).
-        asyncio.create_task(manager.connect_mcp(name))
+        manager.spawn(manager.connect_mcp(name))
         return {"ok": True, "started": True}
 
     @app.post("/v1/mcp/{name}/signout")
@@ -917,7 +945,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         d = get_descriptor(name)
         if d is None or not d.mcp_url:
             return {"ok": False, "error": f"{name} has no MCP connect path"}
-        asyncio.create_task(manager.mcp_connect_connector(name))
+        manager.spawn(manager.mcp_connect_connector(name))
         return {"ok": True, "started": True}
 
     @app.post("/v1/connectors/{name}/disconnect")
@@ -1217,6 +1245,10 @@ def create_app(manager: SessionManager) -> FastAPI:
             model=b.get("compaction_model"),
         )
 
+    @app.post("/v1/settings/vision-model")
+    def settings_set_vision_model(body: dict) -> dict[str, Any]:
+        return manager.set_vision_model((body or {}).get("vision_model"))
+
     @app.post("/v1/attachments/inspect-pdf")
     def attachments_inspect_pdf(body: dict) -> dict[str, Any]:
         # Attach-time page/size probe for the composer's threshold check. Local only.
@@ -1275,7 +1307,11 @@ def create_app(manager: SessionManager) -> FastAPI:
         if not _origin_allowed(ws.headers.get("origin")):
             await ws.close(code=1008)
             return
-        await ws.accept(subprotocol="cognios" if api_token else None)
+        # Select a subprotocol only when one was offered: browsers fail the handshake both
+        # for an unsolicited selection and for an ignored offer.
+        await ws.accept(
+            subprotocol="cognios" if "cognios" in _ws_protocols(ws) else None
+        )
         agent = ws.query_params.get("agent") or "code"
 
         # All four interactive prompts (approval / question / directory / plan) are parked as Inbox
@@ -1499,6 +1535,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                     "agent": getattr(engine, "agent_name", "code"),
                     "model": engine.model,
                     "mode": engine.permissions.mode.value,
+                    "running": manager.is_running(session_id),
                     "workspace": (
                         str(engine.executor.cwd)
                         if getattr(engine, "executor", None)
@@ -1541,12 +1578,19 @@ def create_app(manager: SessionManager) -> FastAPI:
                     )
                     if event.type.value in _CHECKPOINTS:
                         manager.save(session_id, engine)
-            finally:
-                manager.mark_idle(session_id)
-                manager.save(session_id, engine)
+            except Exception as exc:
+                # Provider errors arrive as events; this is a bug or a storage failure. Tell
+                # the user, rather than ending the turn with no explanation.
+                logger.exception("turn failed for session %s", session_id)
                 await manager.broadcast_session(
-                    session_id, {"type": "turn_done", "data": {}}
+                    session_id,
+                    {
+                        "type": "error",
+                        "data": {"error": str(exc) or type(exc).__name__},
+                    },
                 )
+            finally:
+                await manager.finish_turn(session_id, engine)
 
         # This socket is now a live view of the session; background turns (channel delivery,
         # self-wake, durable resume) broadcast here too, not just locally driven run_turns.
@@ -1564,7 +1608,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                     "This session is already running a turn. Wait for it to finish or stop it."
                 )
                 return
-            asyncio.create_task(run_turn(content, retry=retry, display=display))
+            manager.spawn(run_turn(content, retry=retry, display=display))
 
         try:
             while True:
@@ -1766,7 +1810,11 @@ def create_app(manager: SessionManager) -> FastAPI:
         if not _origin_allowed(ws.headers.get("origin")):
             await ws.close(code=1008)
             return
-        await ws.accept(subprotocol="cognios" if api_token else None)
+        # Select a subprotocol only when one was offered: browsers fail the handshake both
+        # for an unsolicited selection and for an ignored offer.
+        await ws.accept(
+            subprotocol="cognios" if "cognios" in _ws_protocols(ws) else None
+        )
         manager.register_event_client(ws.send_json)
         try:
             while True:
@@ -1777,6 +1825,16 @@ def create_app(manager: SessionManager) -> FastAPI:
             manager.unregister_event_client(ws.send_json)
 
     return app
+
+
+def _same_secret(provided: str, expected: str) -> bool:
+    # Compared as bytes: `compare_digest` raises on non-ASCII str, which a header can carry.
+    return secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _ws_protocols(ws: WebSocket) -> list[str]:
+    raw = ws.headers.get("sec-websocket-protocol", "")
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 def _parse_json(s: str) -> dict[str, Any]:

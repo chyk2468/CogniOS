@@ -10,7 +10,7 @@ from pathlib import Path
 from .config import load_config
 from .conversations import ConversationStore
 from .memory import MemorySettingsStore, SQLiteMemoryStore
-from .permissions import Mode
+from .permissions import Mode, coerce_mode
 from .secrets import state_dir
 
 
@@ -28,8 +28,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--mode",
-        default=cfg.mode,
-        choices=["plan", "interactive", "auto"],
+        default=coerce_mode(cfg.mode).value,
+        choices=[m.value for m in Mode],
         help="permission mode",
     )
     parser.add_argument("--resume", default=None, help="resume a session id")
@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> None:
     app = CogniWorkApp(
         workspace=workspace,
         model=model,
-        mode=Mode(mode),
+        mode=coerce_mode(mode),
         memory_store=memory_store,
         memory_off=not memory_settings.enabled,
         user_rules=memory_settings.user_rules,

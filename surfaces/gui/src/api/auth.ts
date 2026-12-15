@@ -1,4 +1,4 @@
-import { fetch, httpBase } from "./client";
+import { fetch, httpBase, setSessionToken } from "./client";
 
 export type AuthUser = {
   id: number;
@@ -22,6 +22,7 @@ export type AccountInfo = AuthUser & {
 
 export type AuthState =
   | { status: "loading" }
+  | { status: "unreachable" }
   | { status: "authenticated"; user: AuthUser }
   | { status: "unauthenticated" };
 
@@ -37,7 +38,7 @@ type MeResponse =
 type FieldErrors = Record<string, string>;
 
 type SignInResult =
-  | { ok: true; user: AuthUser; requires_totp?: false }
+  | { ok: true; user: AuthUser; requires_totp?: false; session_token?: string }
   | { ok: true; requires_totp: true; challenge_token: string };
 
 async function authJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -66,16 +67,12 @@ export async function getAuthStatus(): Promise<AuthStatus> {
   return authJson<AuthStatus>("/v1/auth/status");
 }
 
+/** Who is signed in. Throws when the server gave no answer: that is not "signed out". */
 export async function getAuthMe(): Promise<AuthState> {
-  try {
-    const data = await authJson<MeResponse>("/v1/auth/me");
-    if (data.authenticated) {
-      return { status: "authenticated", user: data.user };
-    }
-    return { status: "unauthenticated" };
-  } catch {
-    return { status: "unauthenticated" };
-  }
+  const data = await authJson<MeResponse>("/v1/auth/me");
+  return data.authenticated
+    ? { status: "authenticated", user: data.user }
+    : { status: "unauthenticated" };
 }
 
 export async function getAccount(): Promise<{
@@ -104,20 +101,23 @@ export async function signIn(payload: {
   identifier: string;
   password: string;
 }): Promise<SignInResult> {
-  return authJson<SignInResult>("/v1/auth/signin", {
+  const data = await authJson<SignInResult>("/v1/auth/signin", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+  if (!data.requires_totp && data.session_token) setSessionToken(data.session_token);
+  return data;
 }
 
 export async function signInTotp(payload: {
   challenge_token: string;
   code: string;
 }): Promise<AuthUser> {
-  const data = await authJson<{ ok: true; user: AuthUser }>("/v1/auth/signin/totp", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  const data = await authJson<{ ok: true; user: AuthUser; session_token?: string }>(
+    "/v1/auth/signin/totp",
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+  if (data.session_token) setSessionToken(data.session_token);
   return data.user;
 }
 

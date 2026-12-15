@@ -1148,3 +1148,21 @@ def test_sessions_api_source_filtering_and_read_mark(tmp_path):
     tg_res_after = client.get("/v1/sessions?source=telegram").json()["sessions"]
     tg_item_after = next(s for s in tg_res_after if s["session_id"] == "tg-session-xyz")
     assert tg_item_after["unread_count"] == 0
+
+
+def test_open_never_launches_a_script(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    launched, shown = [], []
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(os, "startfile", launched.append, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kw: shown.append(args))
+    for name in ("run.bat", "tool.py", "report.pdf"):
+        (tmp_path / name).write_text("x")
+    manager = SessionManager(workspace=tmp_path)
+
+    for name in ("run.bat", "tool.py", "report.pdf"):
+        assert manager.reveal_artifact("s", name, "open")["ok"]
+    assert [os.path.basename(p) for p in launched] == ["report.pdf"]
+    assert [a[0] for a in shown] == ["explorer", "explorer"]

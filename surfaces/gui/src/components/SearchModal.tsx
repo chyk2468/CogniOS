@@ -1,3 +1,4 @@
+import { shortcut } from "../shortcuts";
 import { useEffect, useRef, useState } from "react";
 import type { Persona } from "../api";
 import type { SessionInfo } from "../types";
@@ -116,7 +117,7 @@ export function SearchModal({
         {!isTg && <span className="text-[12px] text-faint shrink-0">{tagFor(s)}</span>}
         {idx < 9 && (
           <kbd className="text-[10.5px] text-faint bg-bg border border-border rounded px-1.5 py-0.5 shrink-0 font-sans">
-            ⌘{idx + 1}
+            {shortcut(String(idx + 1))}
           </kbd>
         )}
       </button>

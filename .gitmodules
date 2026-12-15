@@ -1,0 +1,6 @@
+[submodule "cognios-action-flow"]
+	path = cognios-action-flow
+	url = https://github.com/chyk2468/cognios-action-flow.git
+[submodule "stt/moonshine-tiny"]
+	path = stt/moonshine-tiny
+	url = https://huggingface.co/moonshine-ai/moonshine-tiny

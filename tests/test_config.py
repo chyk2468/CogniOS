@@ -142,3 +142,11 @@ def test_cloud_endpoints_default_to_production():
     cfg = Config()
     assert cfg.cloud_base_url == "https://api.cognios.com"
     assert cfg.cloud_relay_ws_url.startswith("wss://")
+
+
+def test_every_mode_is_accepted_and_a_bad_one_is_safe():
+    from cogniwork.permissions import Mode, coerce_mode
+
+    assert all(coerce_mode(m.value) is m for m in Mode)
+    assert coerce_mode("autoo") is Mode.INTERACTIVE
+    assert coerce_mode(None) is Mode.INTERACTIVE

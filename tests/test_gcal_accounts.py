@@ -8,7 +8,6 @@ account on every success so approvals/transcripts say whose calendar moved.
 
 from __future__ import annotations
 
-import time
 
 import pytest
 

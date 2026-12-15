@@ -12,7 +12,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -54,6 +53,7 @@ from ..conversations import ConversationStore, title_from
 from ..engine import ApprovalOutcome, Approver, TurnEngine
 from ..inbox import InboxStore, args_preview
 from ..inbox_routing import InboxRouting
+from ..jsonfile import read_json_object, write_text_atomic
 from ..mcp import (
     MCPManager,
     build_callables,
@@ -65,7 +65,7 @@ from ..mcp import (
 )
 from ..memory import MemorySettingsStore, MemoryStore, Scope, SQLiteMemoryStore
 from ..mentions import MentionSessionStore
-from ..permissions import Mode
+from ..permissions import Mode, coerce_mode
 from ..personas import PersonaRegistry
 from ..personas.registry import set_registry as set_persona_registry
 from ..providers import (
@@ -154,6 +154,9 @@ class SessionManager:
         self._autotitle_inflight: set[str] = set()
         self._autotitle_tasks: set[asyncio.Task] = set()
         self._autotitle_attempts: dict[str, int] = {}
+        # Strong references: the event loop only holds tasks weakly, so a fire-and-forget
+        # turn could otherwise be garbage-collected halfway through.
+        self._background_tasks: set[asyncio.Task] = set()
         self.workspace_trust = WorkspaceTrustStore()
         self.secrets = SecretStore()
         # No explicit provider injected → route by the model's `provider:` prefix (OpenAI default,
@@ -209,10 +212,7 @@ class SessionManager:
         # People directory: "platform:user_id" → display name, noted from every inbound
         # (authorized or parked) so allow-list chips read "Rohit Prsad", not "U07JK…".
         self._people_path = base / "people.json"
-        try:
-            self._people: dict[str, str] = json.loads(self._people_path.read_text())
-        except (OSError, ValueError):
-            self._people = {}
+        self._people: dict[str, str] = read_json_object(self._people_path)
         # Seed from already-parked messages (they carry resolved names) so an allow made from
         # an old parked item still gets a named chip.
         for it in self.parked.list():
@@ -414,7 +414,7 @@ class SessionManager:
 
         if record:
             ws = record.workspace or None
-            model, mode, messages = record.model, Mode(record.mode), record.messages
+            model, mode, messages = record.model, coerce_mode(record.mode), record.messages
         else:
             ws = self.resolve_workspace(workspace) if ag.needs_workspace else None
             model, mode, messages = model or self.model, self.mode, None
@@ -508,6 +508,7 @@ class SessionManager:
 
             engine.compaction_state = CompactionState.from_dict(record.compaction)
         engine.compaction_settings = self.compaction_settings
+        engine.vision_model = self.vision_model
         self._engines[session_id] = engine
         if is_new_session:
             self._emit_session_created(session_id, agent_name)
@@ -866,32 +867,36 @@ class SessionManager:
         if engine is not None:
             self.save(session_id, engine)
 
-    async def resolve_inbox(self, item_id: str, resolution: str) -> bool:
+    async def resolve_inbox(
+        self, item_id: str, resolution: str, *, wait: bool = True
+    ) -> bool:
         """Resolve an Inbox item from any surface (REST / Slack button / channel reply). If the
         asking agent is still suspended live, that await handles it. Otherwise the process restarted
         (or the engine was evicted) while blocked → durably resume: rebuild the engine from the
-        saved thread and continue the turn."""
+        saved thread and continue the turn. `wait=False` returns as soon as the answer is
+        recorded and lets the resumed turn run in the background (its events are broadcast to
+        any open view), so a request handler isn't held for the whole turn."""
         item = self.inbox.get(item_id)
         ok = self.inbox.resolve(item_id, resolution)
         if not ok or item is None:
             return ok
-        if not self.is_running(item.session_id):
-            await self._durable_resume(item)
+        resume = self._durable_resume(item)
+        if wait:
+            await resume
+        else:
+            self.spawn(resume)
         return ok
 
     async def _durable_resume(self, item) -> None:
+        sid = item.session_id
         if not getattr(item, "tool_call_id", None):
             return  # nothing to reconstruct (legacy item) — best-effort: leave it
-        engine = self.get_engine(item.session_id)
+        if self.is_running(sid) or self.session_store.load(sid) is None:
+            return  # still suspended live (its own await continues), or deleted
+        engine = await self._background_engine(sid)
         if engine is None or not hasattr(engine, "resume"):
             return
-        self.mark_running(item.session_id)
-        try:
-            async for _event in engine.resume():
-                pass
-            self.save(item.session_id, engine)
-        finally:
-            self.mark_idle(item.session_id)
+        await self._drive_background_turn(sid, engine, engine.resume(), item.title)
 
     # -- MCP --------------------------------------------------------------------
     async def prepare_mcp_tools(
@@ -968,7 +973,9 @@ class SessionManager:
             callables = build_callables(
                 server,
                 conn.tools,
-                lambda tool, args, name=server.name: self.mcp.call(name, tool, args),
+                lambda tool, args, name=server.name: self._call_mcp(
+                    ws, name, tool, args
+                ),
                 loop,
             )
             if backed:
@@ -981,6 +988,23 @@ class SessionManager:
                     )
             out.extend(callables)
         return out
+
+    async def _call_mcp(
+        self, workspace: str | None, name: str, tool: str, arguments: dict[str, Any]
+    ) -> Any:
+        """Call an MCP tool, reconnecting first when the server was dropped since the session
+        opened (it crashed, or its config was edited or reloaded). A server that was removed
+        or disabled meanwhile stays unavailable."""
+        if not self.mcp.connected(name):
+            for server in load_mcp_servers(
+                workspace,
+                secrets=self.secrets,
+                workspace_trusted=self._mcp_workspace_trusted(workspace),
+            ):
+                if server.name == name and server.enabled:
+                    await self.mcp.ensure(server)
+                    break
+        return await self.mcp.call(name, tool, arguments)
 
     def list_mcp(self) -> list[dict[str, Any]]:
         """Servers from the global config + connection status (does not connect)."""
@@ -1138,7 +1162,7 @@ class SessionManager:
         return {"name": name, "ok": False, "error": "unknown server", "tools": []}
 
     async def reload_mcp(self) -> dict[str, Any]:
-        """Drop live MCP connections so new sessions reconnect with fresh config."""
+        """Drop live MCP connections; the next use of each reconnects with fresh config."""
         await self.mcp.aclose()
         return {"ok": True}
 
@@ -1504,6 +1528,9 @@ class SessionManager:
             return {"ok": False, "error": err}
         # A folder "opens" as itself in the file manager, whatever the mode.
         is_dir = target.is_dir()
+        # Opening a script would run it, so anything but a document is only shown in its folder.
+        if _artifact_kind(target) not in {"pdf", "sheet", "office"}:
+            mode = "reveal"
         try:
             if sys.platform == "darwin":
                 args = (
@@ -1556,6 +1583,12 @@ class SessionManager:
         profile: dict[str, Any] = {"provider": provider}
         if api_key:
             profile["api_key"] = api_key
+        else:
+            # Re-saving the same provider without retyping its key keeps the stored one.
+            # Read unresolved, so a `${VAR}` reference is not replaced by its value.
+            saved = self.secrets._read().get("web_search:default") or {}
+            if saved.get("provider") == provider and saved.get("api_key"):
+                profile["api_key"] = saved["api_key"]
         self.secrets.put("web_search:default", profile)
         return {"ok": True, "provider": provider}
 
@@ -1610,6 +1643,7 @@ class SessionManager:
             # WinForms folder dialog via PowerShell — no extra deps. -STA is required
             # (the dialog silently fails in the default MTA apartment).
             ps = (
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                 "Add-Type -AssemblyName System.Windows.Forms; "
                 "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
                 "$f.Description = 'Give the cogniwork access to a folder'; "
@@ -1621,7 +1655,14 @@ class SessionManager:
             # Linux: zenity when present; otherwise the GUI's paste-a-path input remains.
             cmd = ["zenity", "--file-selection", "--directory"]
         try:
-            out = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            out = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300,
+            )
         except (OSError, subprocess.TimeoutExpired):
             return {"ok": False, "error": "no native folder picker available"}
         path = (out.stdout or "").strip()
@@ -1783,15 +1824,10 @@ class SessionManager:
         return self._data_base / "prefs.json"
 
     def _load_prefs(self) -> dict[str, Any]:
-        try:
-            return json.loads(self._prefs_path().read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return read_json_object(self._prefs_path())
 
     def _save_prefs(self) -> None:
-        self._prefs_path().write_text(
-            json.dumps(self._prefs, indent=2), encoding="utf-8"
-        )
+        write_text_atomic(self._prefs_path(), json.dumps(self._prefs, indent=2))
 
     # -- direct-message routing -------------------------------------------------
     def dm_session(self) -> str | None:
@@ -1956,6 +1992,7 @@ class SessionManager:
             "secrets_path": str(self.secrets.path),
             **self.pdf_settings(),
             **self.compaction_settings_payload(),
+            "vision_model": self.vision_model(),
         }
 
     def get_available_models(self) -> list[str]:
@@ -2074,6 +2111,18 @@ class SessionManager:
             # "" → the session's own model (engine falls back to self.model).
             "model": str(self._prefs.get("compaction_model") or ""),
         }
+
+    def vision_model(self) -> str:
+        """The model that describes images for sessions whose own model can't see them
+        ("" → off). Engines read this live, so a change applies to running sessions."""
+        return str(self._prefs.get("vision_model") or "")
+
+    def set_vision_model(self, model: Any) -> dict[str, Any]:
+        if not isinstance(model, str):
+            return {"ok": False, "error": "vision_model must be a string"}
+        self._prefs["vision_model"] = model.strip()
+        self._save_prefs()
+        return {"ok": True, "vision_model": self.vision_model()}
 
     def compaction_settings_payload(self) -> dict[str, Any]:
         """The same knobs under REST-facing names (prefixed to keep /v1/settings flat)."""
@@ -2580,7 +2629,7 @@ class SessionManager:
         if self._people.get(key) != name:
             self._people[key] = name
             try:
-                self._people_path.write_text(json.dumps(self._people))
+                write_text_atomic(self._people_path, json.dumps(self._people))
             except OSError:
                 pass
 
@@ -2681,9 +2730,40 @@ class SessionManager:
             except Exception:
                 self.unregister_session_client(session_id, cb)
 
+    def spawn(self, coro: Any) -> asyncio.Task:
+        """Run `coro` in the background, keeping it alive and logging an escaped exception."""
+        task = asyncio.get_running_loop().create_task(coro)
+        self._background_tasks.add(task)
+
+        def _done(finished: asyncio.Task) -> None:
+            self._background_tasks.discard(finished)
+            if not finished.cancelled() and finished.exception() is not None:
+                logger.error("background task failed", exc_info=finished.exception())
+
+        task.add_done_callback(_done)
+        return task
+
     async def aclose(self) -> None:
         await self.stop_gateway()
+        # Interrupted turns end at their next checkpoint and save their own transcript. A turn
+        # parked on a prompt is cancelled instead: interrupting would answer that prompt, while
+        # an unanswered one can still be resolved, and the turn resumed, after a restart.
+        for session_id in list(self._running_sessions):
+            engine = self._engines.get(session_id)
+            if engine is not None and not self.inbox.pending(session_id):
+                engine.request_interrupt()
+        tasks = [*self._background_tasks, *self._autotitle_tasks]
+        if tasks:
+            _, stuck = await asyncio.wait(tasks, timeout=3)
+            for task in stuck:
+                task.cancel()
+            await asyncio.gather(*stuck, return_exceptions=True)
         await self.mcp.aclose()
+        executors = [getattr(e, "executor", None) for e in self._engines.values()]
+        await asyncio.gather(
+            *(asyncio.to_thread(ex.shutdown) for ex in executors if ex is not None),
+            return_exceptions=True,
+        )
         self.audit_store.close()
 
     def approval_prompt_data(self, session_id: str, request) -> dict[str, Any]:
@@ -2770,7 +2850,7 @@ class SessionManager:
                     await self.gateway.reject_interaction(event)
                 return
         already = item is not None and item.state != "pending"
-        resolved = await self.resolve_inbox(item_id, resolution)
+        resolved = await self.resolve_inbox(item_id, resolution, wait=False)
         if not resolved and not already:
             return
         who = getattr(event, "user_name", None) or "someone"
@@ -2812,26 +2892,53 @@ class SessionManager:
                     team_id=getattr(event.source, "team_id", None),
                 ):
                     return False
-            return self.inbox.resolve(item_id, resolution)
+            resolved = self.inbox.resolve(item_id, resolution)
+            if resolved:
+                # A reply can outlive the process that asked: continue the saved turn. No-op
+                # while the asking agent is still suspended live.
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    return resolved  # synchronous caller: no loop to run a turn on
+                self.spawn(self._durable_resume(item))
+            return resolved
 
         return resolve_from_reply(text, _resolve) is not None
 
     # -- self-wake resumption ---------------------------------------------------
     async def resume_due_wakes(self) -> int:
-        """Resume sessions whose self-wakes are due (called each scheduler tick). A suspended
+        """Resume sessions whose self-wakes are due, and wait for those turns. A suspended
         agent (it called sleep_for / wake_on / wake_on_event and ended its turn) is re-invoked on
         its own session with a wake message so it continues where it left off. Returns the count.
         """
-        resumed = 0
-        for wake in self.wakes.due():
+        tasks = self._start_due_wakes()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return len(tasks)
+
+    def _start_due_wakes(self) -> list[asyncio.Task]:
+        self._mark_finished_jobs()
+        return [self.spawn(self._resume_wake(wake)) for wake in self.wakes.claim_due()]
+
+    def _mark_finished_jobs(self) -> None:
+        """Complete `wake_on` waits whose background job is over: it exited, or it is no longer
+        tracked at all (jobs don't survive a server restart), so waiting longer can't help."""
+        for wake in self.wakes.pending():
+            if wake.kind != "completion" or wake.state != "pending":
+                continue
+            engine = self._engines.get(wake.session_id)
+            executor = getattr(engine, "executor", None)
+            if executor is None or not executor.background_running(wake.job_id or ""):
+                self.wakes.complete_job(wake.job_id or "", wake.session_id)
+
+    async def run_wake_scheduler(self, interval: float = 2.0) -> None:
+        """Deliver self-wakes for as long as the server runs. Each turn gets its own task, so
+        one session's long turn never delays another session's wake."""
+        while True:
             try:
-                await self._resume_wake(wake)
-                resumed += 1
+                self._start_due_wakes()
             except Exception:
-                pass
-            finally:
-                self.wakes.mark_fired(wake.id)
-        return resumed
+                logger.exception("wake scheduler tick failed")
+            await asyncio.sleep(interval)
 
     def mark_running(self, session_id: str) -> None:
         self._running_sessions.add(session_id)
@@ -2857,7 +2964,22 @@ class SessionManager:
         return session_id in self._running_sessions
 
     async def _resume_wake(self, wake) -> None:
-        await self.deliver_to_session(wake.session_id, self._wake_message(wake))
+        sid = wake.session_id
+        if sid not in self._engines and self.session_store.load(sid) is None:
+            return  # the session is gone; a wake must not create a new one in its place
+        await self.deliver_to_session(sid, self._wake_message(wake))
+
+    async def _background_engine(self, session_id: str) -> TurnEngine | None:
+        """The session's engine for a turn with no WebSocket behind it. When it has to be
+        rebuilt (restart), its MCP tools are attached the same way the WebSocket path does."""
+        if session_id not in self._engines:
+            record = self.session_store.load(session_id)
+            if record is not None:
+                extra = await self.prepare_mcp_tools(
+                    session_id, workspace=record.workspace or None, agent=record.agent
+                )
+                return self.get_engine(session_id, extra_tools=extra)
+        return self.get_engine(session_id)
 
     async def deliver_to_session(
         self, session_id: str, message: str, *, source: dict[str, Any] | None = None
@@ -2869,14 +2991,24 @@ class SessionManager:
         by self-wake and channel-subscription delivery. `source` is the display-only MessageSource
         sidecar for connector messages (framed `message` stays the model-facing text).
         """
-        engine = self.get_engine(session_id)
+        engine = await self._background_engine(session_id)
         if engine is None:
             return
-        if not self.try_mark_running(session_id):
+        if self.is_running(session_id):
             engine.queue_steering(message, source)
             return
+        await self._drive_background_turn(
+            session_id, engine, engine.run(message, source=source), message
+        )
+
+    async def _drive_background_turn(
+        self, session_id: str, engine: TurnEngine, events: Any, message: str
+    ) -> None:
+        """Run one socket-less turn to the end: broadcast, persist, and surface failures."""
+        if not self.try_mark_running(session_id):
+            return
         try:
-            async for event in engine.run(message, source=source):
+            async for event in events:
                 # Stream every event to any socket viewing this session, so a background turn
                 # (channel delivery, self-wake, durable resume) is seen live — not just on reselect.
                 await self.broadcast_session(
@@ -2890,7 +3022,6 @@ class SessionManager:
                         "background turn failed for %s: %s", session_id, reason
                     )
                     self.unrouted.record(session_id, "-", message, reason=reason)
-            self.save(session_id, engine)
         except (
             Exception
         ) as exc:  # an unexpected raise out of the turn must not be swallowed
@@ -2899,6 +3030,16 @@ class SessionManager:
             await self.broadcast_session(
                 session_id, {"type": "error", "data": {"error": str(exc)}}
             )
+        finally:
+            await self.finish_turn(session_id, engine)
+
+    async def finish_turn(self, session_id: str, engine: TurnEngine) -> None:
+        """The shared end of every turn. Persist first, while the session is still claimed, so
+        the next turn can't start on (or interleave with) an unsaved transcript."""
+        try:
+            self.save(session_id, engine)
+        except Exception:
+            logger.exception("could not save session %s", session_id)
         finally:
             self.mark_idle(session_id)
             await self.broadcast_session(session_id, {"type": "turn_done", "data": {}})
@@ -2915,14 +3056,10 @@ class SessionManager:
         channel = f"{src.platform}:{src.chat_id}"  # thread-agnostic channel address
         self._note_person(src.platform, src.user_id, src.user_name)
 
-        logger.warning("[TG-TRACE] MANAGER_DISPATCH platform=%r", src.platform)
+        # Wake agents waiting on this platform or chat (`wake_on_event`).
+        self.wakes.fire_event(src.platform)
+        self.wakes.fire_event(f"{src.platform}:{src.chat_id}")
         if src.platform == "telegram" and hasattr(self, "telegram_bridge"):
-            logger.info(
-                "[Telegram] MANAGER_DISPATCH chat_id=%s user_id=%s text=%r",
-                src.chat_id,
-                src.user_id,
-                text[:60],
-            )
             await self.telegram_bridge.handle_inbound(event)
             return
 
@@ -3103,6 +3240,8 @@ class SessionManager:
         )
 
     def save(self, session_id: str, engine: TurnEngine) -> None:
+        if getattr(engine, "discarded", False):
+            return  # deleted mid-turn: the unwinding turn must not bring the session back
         executor = getattr(engine, "executor", None)
         workspace = os.path.realpath(str(executor.cwd)) if executor else ""
         existing = self.session_store.load(session_id)
@@ -3219,14 +3358,15 @@ class SessionManager:
     async def _generate_autotitle(
         self, session_id: str, engine: TurnEngine, openers: list[str]
     ) -> None:
-        """One cheap non-streaming completion on the session's own provider/model. Every
+        """One cheap non-streaming completion, on the utility model when one is set (the same
+        pin compaction uses), else the session's own. Every
         failure (provider error, empty, absurdly long) is swallowed — the title_from
         fallback stays; the small-talk sentinel leaves auto_title unset so the turn-2
         retry can run."""
         try:
             turn = await asyncio.to_thread(
                 engine.provider.complete,
-                model=engine.model,
+                model=self.compaction_settings()["model"] or engine.model,
                 messages=[
                     {"role": "system", "content": self._AUTOTITLE_PROMPT},
                     {"role": "user", "content": "\n\n".join(openers)},
@@ -3454,17 +3594,22 @@ class SessionManager:
         ok = self.session_store.set_flags(session_id, pinned=pinned, archived=archived)
         return {"ok": ok, "session_id": session_id}
 
+    def _discard_engine(self, session_id: str) -> None:
+        """Stop a session that is being deleted: end its turn, never save it again, and
+        release its shell (an open shell keeps the scratch directory locked on Windows)."""
+        engine = self._engines.pop(session_id, None)
+        if engine is None:
+            return
+        engine.discarded = True  # type: ignore[attr-defined]  # see `save`
+        engine.request_interrupt()
+        executor = getattr(engine, "executor", None)
+        if executor is not None:
+            executor.shutdown()
+
     def delete_session(self, session_id: str) -> dict[str, Any]:
         if session_id.startswith("__"):
             return {"ok": False, "error": "internal sessions cannot be deleted here"}
-        engine = self._engines.pop(session_id, None)
-        if engine is not None:
-            try:
-                # (was engine.interrupt() — a method that never existed; the AttributeError
-                # was silently swallowed, so deleting a running session never stopped it.)
-                engine.request_interrupt()
-            except Exception:
-                pass
+        self._discard_engine(session_id)
         record = self.session_store.load(session_id)
         ok = self.session_store.delete(session_id)
         # Deleting a session is the one implicit unsubscribe (otherwise subscriptions are permanent).
@@ -3473,6 +3618,8 @@ class SessionManager:
         self.mention_sessions.remove_session(session_id)
         # ...and drops its per-session connector overrides (§4.2, like subscriptions).
         self.session_connections.remove_session(session_id)
+        # ...and cancels its self-wakes, which would otherwise fire into nothing.
+        self.wakes.remove_session(session_id)
         # ...and its per-session skill mutes (SKILLS-SPEC §3 — mutes die with the session).
         self.session_skills.remove_session(session_id)
         # ...and closes its pending Inbox items — an orphaned approval/question can never be
@@ -3909,6 +4056,8 @@ def _git_branch(path: Path) -> str | None:
             cwd=path,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3,
         )
         branch = result.stdout.strip()

@@ -57,6 +57,9 @@ def _clear_sqlite_owner_data(conn: sqlite3.Connection) -> None:
         "auth_pending_logins",
         "auth_recovery_tokens",
         "auth_sessions",
+        "telegram_sessions",
+        "telegram_preferences",
+        "telegram_active_sessions",
         "users",
     )
     existing = {
@@ -94,6 +97,9 @@ def _clear_dir(path: Path) -> None:
 def _purge_data_dir(base: Path) -> None:
     for name in _OWNER_JSON_FILES:
         _remove_file(base / name)
+        # Copies set aside by jsonfile.read_json_object hold the same owner data.
+        for backup in base.glob(f"{name}.corrupt-*"):
+            _remove_file(backup)
     for name in _OWNER_DIRS:
         _clear_dir(base / name)
 
@@ -126,7 +132,8 @@ def reset_owner_data(*, auth_store: AuthStore, manager: SessionManager) -> None:
     base = Path(manager._data_base)
     global_base = state_dir()
 
-    manager._engines.clear()
+    for session_id in list(manager._engines):
+        manager._discard_engine(session_id)
     manager._running_sessions.clear()
     manager._autotitle_inflight.clear()
 

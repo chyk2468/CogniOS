@@ -61,11 +61,11 @@ def telegram_message_to_event(msg: Any) -> MessageEvent | None:
     )
     message_id = str(getattr(msg, "message_id", ""))
     logger.info(
-        "[Telegram] MESSAGE_PARSED chat_id=%s user_id=%s message_id=%s text=%r",
+        "[Telegram] MESSAGE_PARSED chat_id=%s user_id=%s message_id=%s length=%d",
         chat_id,
         user_id,
         message_id,
-        text[:60],
+        len(text),
     )
     return MessageEvent(
         text=text, source=source, message_id=message_id
@@ -128,12 +128,9 @@ class TelegramAdapter(BasePlatformAdapter):
         async def _on_update(update, _context):
             update_id = getattr(update, "update_id", None)
             msg = getattr(update, "effective_message", None)
-            text = getattr(msg, "text", "") or getattr(msg, "caption", "") or ""
-            logger.warning("[TG-TRACE] UPDATE_RECEIVED text=%r", text)
             logger.info("[Telegram] UPDATE_RECEIVED update_id=%s", update_id)
             event = telegram_message_to_event(msg)
             if event is not None:
-                logger.warning("[TG-TRACE] ADAPTER_EVENT")
                 logger.info(
                     "[Telegram] INBOUND_EVENT_CREATED chat_id=%s user_id=%s message_id=%s",
                     event.source.chat_id,

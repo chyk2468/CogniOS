@@ -25,9 +25,9 @@ test("skills-session: new skill offered in '/', disabled one absent", async ({ p
   await page.getByLabel("Name").fill("fresh-skill");
   await page.getByLabel("Instructions").fill("Do the fresh thing.");
   await page.getByRole("button", { name: "Save skill" }).click();
-  await expect(page.getByRole("status")).toContainText("fresh-skill");
+  await expect(page.locator("div[role=status]")).toContainText("fresh-skill");
   await page.getByLabel("weekly-report enabled").click();
-  await expect(page.getByRole("status")).toContainText("turned off everywhere");
+  await expect(page.locator("div[role=status]")).toContainText("turned off everywhere");
 
   // Back in the session: the popup reflects the new state — created offered, disabled gone.
   await page.getByText("Draft the launch note").first().click();

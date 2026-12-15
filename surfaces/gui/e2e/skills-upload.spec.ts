@@ -29,7 +29,7 @@ test("skills-upload: preview installs nothing → confirm → uploaded badge", a
   await page.getByRole("button", { name: "Install skill" }).click();
 
   // Installed: teal name-first banner, a real row with the provenance badge + folder chip.
-  const status = page.getByRole("status");
+  const status = page.locator("div[role=status]");
   await expect(status).toContainText("greet");
   await expect(status).toContainText("can now use it in every conversation");
   await expect(page.getByText("greet", { exact: true })).toHaveCount(2); // banner + the new row

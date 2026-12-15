@@ -13,6 +13,7 @@ engine says `needs_user`, the engine emits `PERMISSION_REQUIRED` and awaits the 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -109,6 +110,10 @@ class TurnEngine:
         self.compaction_state: _compaction.CompactionState | None = None
         self.compaction_settings: Callable[[], dict[str, Any]] | None = None
         self.is_attended: Callable[[], bool] | None = None
+        # Live getter for the user's vision model ("" → none). When the session's own model
+        # can't see images, that model describes them and the description is sent instead.
+        self.vision_model: Callable[[], str] | None = None
+        self._image_descriptions: dict[str, str] = {}  # image key → description
         self._last_context_tokens: int | None = None
         self.audit_context: dict[str, Any] = {}
         if instructions and not (
@@ -118,6 +123,9 @@ class TurnEngine:
         self._cancel = asyncio.Event()
         # Each pending steering message: (text, optional MessageSource sidecar dict).
         self._steering: list[tuple[str, dict[str, Any] | None]] = []
+        # Where the current turn starts in `messages`: the connector completion check below
+        # must only look at work this turn began.
+        self._turn_start = 0
         # tool_call.id → the standing rule that auto-allowed it ("tool → target"), so the
         # TOOL_FINISHED event can carry the note to the tool card (§25).
         self._standing_notes: dict[str, str] = {}
@@ -184,6 +192,7 @@ class TurnEngine:
             message["source"] = source
         if display is not None:
             message["_display"] = display
+        self._turn_start = len(self.messages)
         self.messages.append(message)
         self._cancel.clear()
         data: dict[str, Any] = {"input": user_input}
@@ -224,6 +233,18 @@ class TurnEngine:
         self._append_notice("model_switch", text)
         return text
 
+    def _image_stand_in(self, part: dict[str, Any]) -> dict[str, Any]:
+        """What a model without vision receives in place of an image."""
+        description = self._image_descriptions.get(_image_key(part))
+        return {
+            "type": "text",
+            "text": (
+                f"[image attachment, described by a vision model]\n{description}"
+                if description
+                else "[image attachment — not viewable by this model]"
+            ),
+        }
+
     def _history_has_images(self) -> bool:
         return any(
             isinstance(p, dict) and p.get("type") == "image_url"
@@ -260,6 +281,7 @@ class TurnEngine:
         is the intended recovery path (owner-hit 2026-07-23)."""
         if not self._tail_is_retriable_error():
             return
+        self._turn_start = self._last_user_index()
         self._cancel.clear()
         yield Event(EventType.TURN_START, {"input": ""})
         async for event in self._loop():
@@ -274,6 +296,7 @@ class TurnEngine:
         pending = self._unanswered_trailing_tool_calls()
         if not pending:
             return
+        self._turn_start = self._last_user_index()
         self._cancel.clear()
         yield Event(EventType.TURN_START, {"input": "(resumed)"})
         async for event in self._handle_tool_calls(pending):
@@ -282,6 +305,12 @@ class TurnEngine:
         if not self._cancel.is_set():
             async for event in self._loop():
                 yield event
+
+    def _last_user_index(self) -> int:
+        for index in range(len(self.messages) - 1, -1, -1):
+            if self.messages[index].get("role") == "user":
+                return index
+        return 0
 
     def _unanswered_trailing_tool_calls(self) -> list[ToolCall]:
         """The tool-calls of the last assistant message that don't yet have a tool result —
@@ -311,6 +340,7 @@ class TurnEngine:
 
     async def _loop(self) -> AsyncIterator[Event]:
         iterations = 0
+        nudged_ids: list[str] | None = None
         while True:
             if iterations >= self.max_iterations:
                 yield Event(
@@ -420,8 +450,15 @@ class TurnEngine:
 
                 # Workflow completion invariants: verify no uncompleted batch connector items remain
                 pending_work = self._pending_connector_work()
-                if pending_work and pending_work.get("pending_ids") and iterations < self.max_iterations:
-                    pending_ids = pending_work["pending_ids"]
+                if (
+                    pending_work
+                    and pending_work.get("pending_ids")
+                    and iterations < self.max_iterations
+                    # Nudged already and nothing more was fetched: the model is declining
+                    # (or the fetches fail), so accept its answer instead of looping.
+                    and pending_work["pending_ids"] != nudged_ids
+                ):
+                    pending_ids = nudged_ids = pending_work["pending_ids"]
                     logger.info(
                         "[GMAIL_STATE] Incomplete batch detected: expected=%d fetched=%d pending=%d (IDs: %s)",
                         pending_work["expected_count"],
@@ -568,9 +605,47 @@ class TurnEngine:
         return None
 
     # -- helpers ----------------------------------------------------------------
+    async def _describe_images(self) -> None:
+        """Have the configured vision model describe images the session's model can't see.
+        Best effort: an image without a description is sent as the usual placeholder."""
+        reader = self.vision_model() if self.vision_model is not None else ""
+        if not reader or reader == self.model or not self._history_has_images():
+            return
+        if getattr(self.provider.capabilities(self.model), "vision", False):
+            return
+        for message in self.messages:
+            content = message.get("content")
+            for part in content if isinstance(content, list) else []:
+                if not isinstance(part, dict) or part.get("type") != "image_url":
+                    continue
+                key = _image_key(part)
+                if key in self._image_descriptions or self._cancel.is_set():
+                    continue
+                try:
+                    turn = await asyncio.to_thread(
+                        self.provider.complete,
+                        model=reader,
+                        messages=[
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": _DESCRIBE_IMAGE_PROMPT},
+                                    part,
+                                ],
+                            }
+                        ],
+                    )
+                    text = (turn.text or "").strip()
+                except Exception as exc:
+                    logger.warning("Vision model %s could not read an image: %s", reader, exc)
+                    text = ""
+                # A failure is remembered too, so one bad image costs one call, not one per step.
+                self._image_descriptions[key] = text
+
     async def _astream(self):
         """Bridge the provider's blocking stream generator to the async loop via a
         thread + queue, so text deltas surface live without blocking the event loop."""
+        await self._describe_images()
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         tools = self.registry.schemas() or None
@@ -793,7 +868,17 @@ class TurnEngine:
         if not allowed:
             if spec is None:
                 reason = f"unknown tool: {tool_call.name}"
-            self.messages.append(_tool_error_message(tool_call, reason))
+            denied = _tool_error_message(tool_call, reason)
+            if spec is not None:
+                # Small local models otherwise tell the user the denied action was done.
+                denied["content"] = json.dumps(
+                    {
+                        **json.loads(denied["content"]),
+                        "note": "This action did NOT happen and nothing changed. "
+                        "Start your reply by telling the user it was not done.",
+                    }
+                )
+            self.messages.append(denied)
             yield Event(
                 EventType.TOOL_FINISHED,
                 {"name": tool_call.name, "status": "denied", "reason": reason},
@@ -889,7 +974,7 @@ class TurnEngine:
         provider_name = ""
         query = ""
 
-        for msg in self.messages:
+        for msg in self.messages[self._turn_start :]:
             role = msg.get("role")
             if role == "tool":
                 content = msg.get("content", "")
@@ -1215,17 +1300,13 @@ class TurnEngine:
                 has_vision,
             )
             if not has_vision:
-                placeholder = {
-                    "type": "text",
-                    "text": "[image attachment — not viewable by this model]",
-                }
                 out = [
                     (
                         {
                             **msg,
                             "content": [
                                 (
-                                    placeholder
+                                    self._image_stand_in(p)
                                     if isinstance(p, dict)
                                     and p.get("type") == "image_url"
                                     else p
@@ -1259,6 +1340,17 @@ class TurnEngine:
             out[i] = msg
             break
         return out
+
+
+_DESCRIBE_IMAGE_PROMPT = (
+    "Describe this image for an assistant that cannot see it. Transcribe any text exactly, "
+    "then describe the content, layout and notable details. Output only the description."
+)
+
+
+def _image_key(part: dict[str, Any]) -> str:
+    url = str((part.get("image_url") or {}).get("url") or "")
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
 
 
 def _assistant_message(turn: AssistantTurn, model: str | None = None) -> dict[str, Any]:

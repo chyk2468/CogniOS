@@ -252,7 +252,7 @@ function TurnGroup({
             <>
               {" · "}
               <span className="text-danger" data-testid="stepgroup-declined">
-                {declined} declined
+                {declined} declined, not done
               </span>
             </>
           )}

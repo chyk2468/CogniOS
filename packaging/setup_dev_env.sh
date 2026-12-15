@@ -10,13 +10,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VENV="$ROOT/.venv"
 
-python3 -m venv "$VENV"
+# Windows (Git Bash) has `python` and puts the venv's programs in Scripts, not bin.
+if [ "${OS:-}" = "Windows_NT" ]; then PY=python BIN="$VENV/Scripts"; else PY=python3 BIN="$VENV/bin"; fi
+
+git -C "$ROOT" submodule update --init stt/moonshine-tiny # offline voice model
+"$PY" -m venv "$VENV"
 # The cogniwork package (server, engine, connectors) + inbound-messaging extras.
 # aisuite comes in as a regular dependency (git-pinned in pyproject.toml until
 # the next PyPI release).
-"$VENV/bin/pip" install --quiet --upgrade pip
-"$VENV/bin/pip" install --quiet -e "$ROOT[messaging,dev]"
+"$BIN/python" -m pip install --quiet --upgrade pip
+"$BIN/python" -m pip install --quiet -e "$ROOT[messaging,dev]"
 
-"$VENV/bin/python" -c 'import aisuite, cogniwork' # fail loudly if the wiring broke
+"$BIN/python" -c 'import aisuite, cogniwork' # fail loudly if the wiring broke
 echo "Ready: $VENV"
-echo "  server: $VENV/bin/cognios-server --cwd /path/to/your/project --port 8765"
+echo "  server: $BIN/cognios-server --cwd /path/to/your/project --port 8765"

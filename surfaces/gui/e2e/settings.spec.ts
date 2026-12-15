@@ -39,7 +39,7 @@ test("Settings: Personas tab returns behind the launch flag", async ({ page }) =
 // UX-021: Settings ▸ Models is the shared provider gallery (§39 components). Cards wear
 // their own state (✓ Connected · used …); a vendor card opens the shared key form with the
 // prefilled endpoint behind the disclosure; unconfigured providers preview their models.
-test("Models: provider gallery states; vendor form previews models", async ({ page }) => {
+test("Models: provider gallery states; vendor form shows its endpoint", async ({ page }) => {
   await page.goto("/");
   await page.getByTestId("account-row").click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -51,20 +51,11 @@ test("Models: provider gallery states; vendor form previews models", async ({ pa
   await expect(page.getByTestId("set-provider-zai")).toContainText("Not set up");
   await expect(page.getByTestId("set-provider-ollama")).toContainText("No key needed");
 
-  // The composer-picker card lists the curated models with provider tags.
-  const picker = page.getByTestId("composer-picker");
-  await expect(picker).toContainText("In the composer's picker");
-
   // Vendor form: blurb renders; the prefilled endpoint hides behind the disclosure.
   await page.getByTestId("set-provider-zai").click();
   await expect(page.getByText(/Uses Z AI's OpenAI-compatible API/)).toBeVisible();
   await page.getByTestId("set-endpoint-link").click();
   await expect(page.getByTestId("set-field-base_url")).toHaveValue("https://api.z.ai/api/paas/v4");
-
-  // Unconfigured providers still preview their curated models (read-only, matrix labels).
-  const preview = page.getByTestId("model-preview");
-  await expect(preview).toContainText("Included models");
-  await expect(preview).toContainText("GLM-5.2 · Z AI");
 
   // Back to the gallery via the crumb.
   await page.getByTestId("set-back").click();

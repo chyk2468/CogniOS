@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pyotp
 import pytest
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 
+from cogniwork.auth.reset import _clear_sqlite_owner_data
 from cogniwork.server.app import create_app
 from cogniwork.server.manager import SessionManager
 
@@ -239,3 +243,81 @@ def test_remove_account_resets_application(auth_client: TestClient):
         },
     )
     assert dup.status_code == 403
+
+
+# -- desktop session transport, rate limiting, sidecar token ---------------------
+_DESKTOP = {"Origin": "http://tauri.localhost", "X-CogniOS-Session-Transport": "header"}
+
+
+def test_desktop_session_works_without_cookies(auth_client: TestClient):
+    """The desktop webview is cross-site to the sidecar, so the cookie never sticks there."""
+    _signup(auth_client)
+    body = auth_client.post(
+        "/v1/auth/signin",
+        json={"identifier": "alice", "password": "Secret123"},
+        headers=_DESKTOP,
+    ).json()
+    token = body["session_token"]
+    auth_client.cookies.clear()
+
+    assert auth_client.get("/v1/sessions").status_code == 401
+    headers = {"X-CogniOS-Session": token}
+    assert auth_client.get("/v1/sessions", headers=headers).status_code == 200
+    assert auth_client.get("/v1/auth/me", headers=headers).json()["authenticated"]
+    with auth_client.websocket_connect(
+        "/ws/events", subprotocols=["cognios", f"session.{token}"]
+    ) as ws:
+        assert ws.accepted_subprotocol == "cognios"
+    with pytest.raises(WebSocketDisconnect):
+        with auth_client.websocket_connect("/ws/events"):
+            pass
+
+    auth_client.post("/v1/auth/signout", headers=headers)
+    assert auth_client.get("/v1/sessions", headers=headers).status_code == 401
+
+
+def test_browser_sign_in_never_exposes_the_session_to_scripts(auth_client: TestClient):
+    _signup(auth_client)
+    res = auth_client.post(
+        "/v1/auth/signin", json={"identifier": "alice", "password": "Secret123"}
+    )
+    assert "session_token" not in res.json()
+    assert "httponly" in res.headers["set-cookie"].lower()
+
+
+def test_forwarded_for_cannot_bypass_the_sign_in_limit(auth_client: TestClient):
+    _signup(auth_client)
+    codes = [
+        auth_client.post(
+            "/v1/auth/signin",
+            json={"identifier": "alice", "password": "wrong"},
+            headers={"X-Forwarded-For": f"10.0.0.{i}"},
+        ).status_code
+        for i in range(8)
+    ]
+    assert codes[-1] == 429
+
+
+def test_sidecar_token_guards(tmp_path, monkeypatch):
+    monkeypatch.setenv("COGNIWORK_API_TOKEN", "launch-token")
+    with TestClient(create_app(SessionManager(workspace=tmp_path))) as client:
+        # A non-ASCII header value is a wrong token, not a server error.
+        bad = {"X-CogniOS-Token": "t\u00f6ken".encode("latin-1")}
+        assert client.get("/v1/sessions", headers=bad).status_code == 401
+        assert client.post("/v1/voice/transcribe", content=b"x").status_code == 401
+        good = {"X-CogniOS-Token": "launch-token"}
+        assert client.get("/v1/sessions", headers=good).status_code == 200
+        # The Vite dev proxy authenticates a socket by header, offering no subprotocol.
+        with client.websocket_connect("/ws/events", headers=good) as ws:
+            assert ws.accepted_subprotocol is None
+
+
+def test_factory_reset_clears_telegram_tables():
+    conn = sqlite3.connect(":memory:")
+    for table in ("telegram_sessions", "telegram_preferences", "telegram_active_sessions"):
+        conn.execute(f"CREATE TABLE {table} (chat_id TEXT)")
+        conn.execute(f"INSERT INTO {table} VALUES ('1')")
+    conn.commit()
+    _clear_sqlite_owner_data(conn)
+    for table in ("telegram_sessions", "telegram_preferences", "telegram_active_sessions"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)

@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from cogniwork.mcp import build_callables, load_mcp_servers, tool_name
+from cogniwork.mcp import MCPManager, build_callables, load_mcp_servers, tool_name
+from cogniwork.mcp import client as mcp_client
+from cogniwork.mcp.client import MCPNotConnected
 from cogniwork.mcp.config import MCPServerDef
 from cogniwork.secrets import SecretStore
 from cogniwork.server.app import create_app
@@ -254,3 +257,91 @@ def test_rest_crud(tmp_path, monkeypatch):
     assert client.delete("/v1/mcp/fs").json()["ok"] is True
     assert client.get("/v1/mcp").json()["servers"] == []
     assert client.delete("/v1/mcp/fs").json()["ok"] is False
+
+
+# -- live connection lifecycle (a real stdio server subprocess) -----------------
+_SERVER = '''
+import os
+from mcp.server.fastmcp import FastMCP
+
+app = FastMCP("t")
+
+@app.tool()
+def echo(text: str) -> str:
+    return "echo:" + text
+
+@app.tool()
+def crash() -> str:
+    os._exit(1)
+
+app.run()
+'''
+
+
+@pytest.fixture
+def live_server(tmp_path):
+    script = tmp_path / "server.py"
+    script.write_text(_SERVER, encoding="utf-8")
+    return MCPServerDef(name="t", transport="stdio", command=sys.executable, args=[str(script)])
+
+
+def test_crashed_server_is_dropped_and_can_reconnect(live_server):
+    async def scenario():
+        mcp = MCPManager()
+        try:
+            await mcp.ensure(live_server)
+            assert await mcp.call("t", "echo", {"text": "a"}) == "echo:a"
+            with pytest.raises(MCPNotConnected):
+                await asyncio.wait_for(mcp.call("t", "crash", {}), 20)
+            assert not mcp.connected("t")
+            await mcp.ensure(live_server)
+            assert await mcp.call("t", "echo", {"text": "b"}) == "echo:b"
+        finally:
+            await mcp.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_hung_server_times_out_without_blocking_others(live_server, tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_client, "_CONNECT_TIMEOUT", 3.0)
+    hung = MCPServerDef(
+        name="hung",
+        transport="stdio",
+        command=sys.executable,
+        args=["-c", "import time; time.sleep(60)"],
+    )
+
+    async def scenario():
+        mcp = MCPManager()
+        try:
+            stuck = asyncio.create_task(mcp.ensure(hung))
+            await asyncio.sleep(0)
+            monkeypatch.setattr(mcp_client, "_CONNECT_TIMEOUT", 30.0)
+            await mcp.ensure(live_server)
+            with pytest.raises(TimeoutError, match="did not respond"):
+                await stuck
+            assert mcp.connected("t") and not mcp.connected("hung")
+        finally:
+            await mcp.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_open_session_reconnects_after_a_config_reload(live_server, tmp_path):
+    mgr = SessionManager(workspace=tmp_path)
+
+    async def scenario():
+        mgr.add_mcp("t", {"command": live_server.command, "args": live_server.args})
+        (echo, *_) = await mgr.prepare_mcp_tools("s1", agent="cogniwork")
+        try:
+            assert await asyncio.to_thread(echo, text="1") == "echo:1"
+            await mgr.reload_mcp()
+            assert await asyncio.to_thread(echo, text="2") == "echo:2"
+            mgr.delete_mcp("t")
+            await mgr.mcp.drop("t")
+            with pytest.raises(MCPNotConnected):
+                await asyncio.to_thread(echo, text="3")
+        finally:
+            await mgr.aclose()
+
+    asyncio.run(scenario())

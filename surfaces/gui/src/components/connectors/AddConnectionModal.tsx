@@ -1,3 +1,4 @@
+import { useEscape } from "../../useEscape";
 import { useEffect, useState } from "react";
 import {
   connectConnector,
@@ -13,39 +14,35 @@ import { PILL_ACCENT, PILL_LINE, TAG_ACCENT } from "./ui";
 const INPUT =
   "w-full px-3 py-2 rounded-md border border-border bg-bg text-[13px] text-fg outline-none focus:border-accent";
 
-export function AddConnectionModal({
-  c,
-  title,
-  onClose,
-  onChanged,
-}: {
+interface Props {
   c: Connector;
   title?: string;
   onClose: () => void;
   onChanged: () => void;
-}) {
-  if (c.name === "gmail") {
-    return (
-      <GmailConnectModal
-        c={c}
-        onClose={onClose}
-        onConnected={() => {
-          onChanged();
-          onClose();
-        }}
-      />
-    );
-  }
+}
 
+/** Gmail has its own OAuth-credentials flow; every other connector shares one dialog. */
+export function AddConnectionModal(props: Props) {
+  if (props.c.name !== "gmail") return <ConnectorModal {...props} />;
+  const { c, onClose, onChanged } = props;
+  return (
+    <GmailConnectModal
+      c={c}
+      onClose={onClose}
+      onConnected={() => {
+        onChanged();
+        onClose();
+      }}
+    />
+  );
+}
+
+function ConnectorModal({ c, title, onClose, onChanged }: Props) {
   const mcpBacked = !!c.mcp;
-  const twoModes = c.name === "slack" || (mcpBacked && c.fields.length > 0);
+  const twoModes = mcpBacked && c.fields.length > 0;
   const [pane, setPane] = useState<"one" | "manual">("one");
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(onClose);
 
   return (
     <div className="fixed inset-0 z-40" data-testid="add-connection-modal">
@@ -85,11 +82,7 @@ export function AddConnectionModal({
               </div>
             </div>
             {pane === "one" ? (
-              mcpBacked ? (
-                <McpOneClick c={c} onConnected={() => { onChanged(); onClose(); }} />
-              ) : null
-            ) : c.name === "slack" ? (
-              <SlackManual onConnected={() => { onChanged(); onClose(); }} />
+              <McpOneClick c={c} onConnected={() => { onChanged(); onClose(); }} />
             ) : (
               <div className="px-1.5 pb-2">
                 <ConnectSetup c={c} onConnected={() => { onChanged(); onClose(); }} manualOnly />
@@ -181,9 +174,6 @@ function SlackManual({ onConnected }: { onConnected: () => void }) {
         {busy ? "Validating…" : "Connect"}
       </button>
       {error && <div className="text-[12.5px] text-danger">{error}</div>}
-      <p className="text-[12px] text-warnInk text-center">
-        One mode at a time — this pauses any relay workspaces.
-      </p>
     </div>
   );
 }

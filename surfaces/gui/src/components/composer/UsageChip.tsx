@@ -1,3 +1,4 @@
+import { useEscape } from "../../useEscape";
 import { useState } from "react";
 import type { SessionUsage } from "../../types";
 import { formatTokens, totalTokens } from "../../usage";
@@ -18,6 +19,7 @@ export function UsageChip({
   modelLabels?: Record<string, string>;
 }) {
   const [open, setOpen] = useState(false);
+  useEscape(() => setOpen(false), open);
   const total = totalTokens(usage);
   const pct = contextWindow
     ? Math.min(100, Math.round((usage.context / contextWindow) * 100))
@@ -35,7 +37,7 @@ export function UsageChip({
   );
 
   return (
-    <div className="relative">
+    <div className="relative shrink-0">
       <button
         className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11.5px] text-muted hover:text-fg hover:bg-bg shrink-0"
         onClick={() => setOpen((v) => !v)}

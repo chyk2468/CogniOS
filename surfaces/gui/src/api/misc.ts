@@ -1,4 +1,4 @@
-import { fetch, httpBase, openWebSocket, wsBase } from "./client";
+import { fetch, httpBase, openWebSocket, wsBase, readJson } from "./client";
 import type { GmailAccount, GmailFilters } from "./connectors";
 import type { GroupedQuestion, QuestionOption, WsEvent } from "../types";
 
@@ -31,7 +31,7 @@ export async function getAudit(params: {
   if (params.connector) q.set("connector", params.connector);
   if (params.tool) q.set("tool", params.tool);
   const res = await fetch(`${httpBase()}/v1/audit${q.toString() ? "?" + q.toString() : ""}`);
-  return (await res.json()).events ?? [];
+  return (await readJson(res)).events ?? [];
 }
 
 export interface BrowserState {
@@ -132,7 +132,7 @@ export interface RecentChannel {
 
 export async function getSubscriptions(): Promise<Subscription[]> {
   const res = await fetch(`${httpBase()}/v1/subscriptions`);
-  return (await res.json()).subscriptions ?? [];
+  return (await readJson(res)).subscriptions ?? [];
 }
 
 export interface InboxBinding {
@@ -143,7 +143,7 @@ export interface InboxBinding {
 
 export async function getInboxRouting(): Promise<InboxBinding[]> {
   const res = await fetch(`${httpBase()}/v1/inbox/routing`);
-  return (await res.json()).bindings ?? [];
+  return (await readJson(res)).bindings ?? [];
 }
 
 export async function setInboxBinding(
@@ -169,12 +169,12 @@ export interface UnroutedItem {
 
 export async function getUnrouted(): Promise<UnroutedItem[]> {
   const res = await fetch(`${httpBase()}/v1/unrouted`);
-  return (await res.json()).items ?? [];
+  return (await readJson(res)).items ?? [];
 }
 
 export async function getRecentChannels(): Promise<RecentChannel[]> {
   const res = await fetch(`${httpBase()}/v1/channels/recent`);
-  return (await res.json()).channels ?? [];
+  return (await readJson(res)).channels ?? [];
 }
 
 export async function subscribeChannel(
@@ -243,7 +243,7 @@ export function announceMemoryChanged() {
 
 export async function getMemory(): Promise<MemoryEntry[]> {
   const res = await fetch(`${httpBase()}/v1/memory`);
-  return (await res.json()).memory ?? [];
+  return (await readJson(res)).memory ?? [];
 }
 
 export async function updateMemory(
@@ -298,49 +298,6 @@ export async function setDmRoute(sessionId: string): Promise<{ ok: boolean; dm_s
   return res.json();
 }
 
-export interface Automation {
-  id: string;
-  title: string;
-  instructions: string;
-  schedule: string;
-  schedule_raw?: { kind: string; cron?: string | null; fire_at?: string | null; timezone?: string };
-  workspace: string;
-  agent: string;
-  enabled: boolean;
-  next_run: number | null;
-  last_run: number | null;
-  last_status: string | null;
-  run_count: number;
-  notify_on_completion: boolean;
-  unseen_runs?: number;
-  unseen_failed?: boolean;
-  seen_runs_at?: number;
-  always_allowed: { entry: string; tool: string; target: string | null }[];
-}
-
-export interface AutomationRun {
-  run_id: string;
-  task_id: string;
-  session_id: string;
-  started_at: number;
-  finished_at: number | null;
-  status: string;
-  result_text: string | null;
-  artifacts: string[];
-  error: string | null;
-  trigger: string;
-}
-
-export async function getAutomations(): Promise<Automation[]> {
-  const res = await fetch(`${httpBase()}/v1/automations`);
-  return (await res.json()).tasks ?? [];
-}
-
-export const AUTOMATIONS_CHANGED = "cogniwork:automations-changed";
-export function announceAutomationsChanged() {
-  window.dispatchEvent(new CustomEvent(AUTOMATIONS_CHANGED));
-}
-
 export function connectEvents(
   onEvent: (msg: { type: string; data?: Record<string, unknown> }) => void
 ): () => void {
@@ -365,69 +322,6 @@ export function connectEvents(
     if (timer !== null) window.clearTimeout(timer);
     ws?.close();
   };
-}
-
-export async function markAutomationSeen(id: string): Promise<{ ok: boolean }> {
-  const res = await fetch(`${httpBase()}/v1/automations/${id}/seen`, { method: "POST" });
-  return res.json();
-}
-
-export async function createAutomation(payload: {
-  title: string;
-  instructions: string;
-  cron?: string;
-  fire_at?: string;
-  timezone?: string;
-  permissions?: { tool: string; target: string; access: "read" | "write" }[];
-}): Promise<{ ok: boolean; error?: string; task?: Automation }> {
-  const res = await fetch(`${httpBase()}/v1/automations`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  return res.json();
-}
-
-export async function getAutomation(id: string): Promise<{ task: Automation; runs: AutomationRun[] }> {
-  const res = await fetch(`${httpBase()}/v1/automations/${encodeURIComponent(id)}`);
-  return res.json();
-}
-
-export async function updateAutomation(id: string, changes: Record<string, any>) {
-  const res = await fetch(`${httpBase()}/v1/automations/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(changes),
-  });
-  return res.json();
-}
-
-export async function deleteAutomation(id: string) {
-  const res = await fetch(`${httpBase()}/v1/automations/${encodeURIComponent(id)}`, { method: "DELETE" });
-  return res.json();
-}
-
-export interface PreparedRun {
-  ok: boolean;
-  error?: string;
-  run_id: string;
-  session_id: string;
-  workspace: string;
-  agent: string;
-  prompt: string;
-}
-
-export async function runAutomation(id: string): Promise<PreparedRun> {
-  const res = await fetch(`${httpBase()}/v1/automations/${encodeURIComponent(id)}/run`, { method: "POST" });
-  return res.json();
-}
-
-export async function finalizeAutomationRun(id: string, runId: string) {
-  const res = await fetch(
-    `${httpBase()}/v1/automations/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/finalize`,
-    { method: "POST" },
-  );
-  return res.json();
 }
 
 export async function allowUser(
@@ -700,21 +594,50 @@ export type Handlers = {
   onEvent: (event: WsEvent) => void;
   onOpen?: () => void;
   onClose?: () => void;
+  /** The socket is back after a drop; events sent in between were missed. */
+  onReconnect?: () => void;
 };
 
+const RECONNECT_MIN_MS = 1000;
+const RECONNECT_MAX_MS = 10_000;
+
+/** One session's live socket. An unexpected drop (server restart, sleep) reconnects with
+ * backoff; a clean close from the server is final. */
 export class Session {
   private ws: WebSocket;
   private outbox: object[] = [];
+  private closed = false;
+  private retryTimer: number | undefined;
+  private retryMs = RECONNECT_MIN_MS;
 
-  constructor(sessionId: string, workspace: string, agent: string, handlers: Handlers) {
+  constructor(
+    sessionId: string,
+    workspace: string,
+    agent: string,
+    private readonly handlers: Handlers,
+  ) {
     const q = `?workspace=${encodeURIComponent(workspace)}&agent=${encodeURIComponent(agent)}`;
-    this.ws = openWebSocket(`${wsBase()}/ws/session/${sessionId}${q}`);
-    this.ws.onmessage = (e) => handlers.onEvent(JSON.parse(e.data));
-    this.ws.onopen = () => {
+    this.ws = this.connect(`${wsBase()}/ws/session/${sessionId}${q}`, false);
+  }
+
+  private connect(url: string, reconnecting: boolean): WebSocket {
+    const ws = openWebSocket(url);
+    ws.onmessage = (e) => this.handlers.onEvent(JSON.parse(e.data));
+    ws.onopen = () => {
+      this.retryMs = RECONNECT_MIN_MS;
       this.flush();
-      handlers.onOpen?.();
+      this.handlers.onOpen?.();
+      if (reconnecting) this.handlers.onReconnect?.();
     };
-    this.ws.onclose = () => handlers.onClose?.();
+    ws.onclose = (e) => {
+      this.handlers.onClose?.();
+      if (this.closed || e.code === 1000) return;
+      this.retryTimer = window.setTimeout(() => {
+        this.ws = this.connect(url, true);
+      }, this.retryMs);
+      this.retryMs = Math.min(this.retryMs * 2, RECONNECT_MAX_MS);
+    };
+    return ws;
   }
 
   private flush() {
@@ -777,6 +700,8 @@ export class Session {
   }
 
   close() {
+    this.closed = true;
+    window.clearTimeout(this.retryTimer);
     this.ws.onopen = null;
     this.ws.onmessage = null;
     this.ws.onclose = null;

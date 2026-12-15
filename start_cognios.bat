@@ -20,7 +20,7 @@ if not exist ".venv\Scripts\python.exe" (
 
 where npm >nul 2>&1
 if errorlevel 1 (
-    echo ERROR: npm not found. Install Node.js 20+ and add it to PATH.
+    echo ERROR: npm not found. Install Node.js 22.12+ and add it to PATH.
     echo.
     pause
     exit /b 1
@@ -46,7 +46,12 @@ call :kill_port 1420
 echo Starting CogniOS Server...
 start "CogniOS Server" /D "%~dp0" cmd /k "title CogniOS Server && .venv\Scripts\python.exe -m cogniwork.server.run --cwd . --port 8765"
 echo Waiting for server...
-ping 127.0.0.1 -n 6 >nul
+set "READY="
+for /l %%I in (1,1,60) do if not defined READY (
+    curl -s -o nul -m 2 http://127.0.0.1:8765/v1/health && set "READY=1"
+    if not defined READY ping 127.0.0.1 -n 2 >nul
+)
+if not defined READY echo   The server has not answered yet. Check the "CogniOS Server" window for errors.
 
 echo Starting CogniOS Frontend...
 start "CogniOS Frontend" /D "%~dp0surfaces\gui" cmd /k "title CogniOS Frontend && npm run dev"
@@ -66,9 +71,17 @@ exit /b 0
 set "PORT=%~1"
 set "FOUND="
 for /f "tokens=5" %%P in ('netstat -ano ^| findstr "LISTENING" ^| findstr ":%PORT% "') do (
-    set "FOUND=1"
-    echo   Stopping stale process on port %PORT% ^(PID %%P^)...
-    taskkill /F /PID %%P >nul 2>&1
+    set "OURS="
+    for %%N in (python.exe node.exe) do (
+        tasklist /NH /FI "PID eq %%P" /FI "IMAGENAME eq %%N" 2>nul | findstr /I "%%N" >nul && set "OURS=1"
+    )
+    if defined OURS (
+        set "FOUND=1"
+        echo   Stopping stale process on port %PORT% ^(PID %%P^)...
+        taskkill /F /PID %%P >nul 2>&1
+    ) else (
+        echo   WARNING: port %PORT% is used by another program ^(PID %%P^). Close it and try again.
+    )
 )
 if defined FOUND ping 127.0.0.1 -n 2 >nul
 exit /b 0

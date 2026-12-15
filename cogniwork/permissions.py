@@ -42,6 +42,15 @@ class Mode(str, Enum):
     CUSTOM = "custom"  # interactive + auto-allow the config's `auto_allow` tools
 
 
+def coerce_mode(value: object, default: Mode = Mode.INTERACTIVE) -> Mode:
+    """A `Mode` from persisted or configured text. An unknown value (a typo in config.toml, a
+    session saved by another version) becomes the approval-gated default, never an error."""
+    try:
+        return Mode(value)
+    except ValueError:
+        return default
+
+
 # Modes whose enforcement is read-only. DISCUSS and PLAN share the same gate; they differ
 # only in intent — PLAN additionally drives the agent toward a propose_plan approval.
 READ_ONLY_MODES = frozenset({Mode.DISCUSS, Mode.PLAN})

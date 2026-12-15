@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import { PanelHead } from "../IntegrationsView";
+import { getVoiceStatus } from "../../api";
 import { fetch as apiFetch, httpBase } from "../../api/client";
 import {
   cancelDictationModelDownload,
@@ -78,44 +79,26 @@ export function VoiceInputSection() {
       });
     } else {
       // Fetch status from local server backend
-      void apiFetch(`${httpBase()}/v1/voice/status`)
-        .then((res) => (res.ok ? res.json() : null))
+      void getVoiceStatus()
         .then((data) => {
           if (!active) return;
-          const isInstalled = !!data?.model_installed;
-          const webStatus: DictationStatus = {
+          publish({
             recording: false,
-            model_installed: isInstalled,
-            model_verified: isInstalled,
+            model_installed: data.model_installed,
+            model_verified: data.model_installed,
             test_passed: true,
             download_in_progress: false,
-            model_name: data?.model_name || "Moonshine Tiny (English)",
-            model_bytes: data?.model_bytes || 108389192,
-            installed_bytes: data?.model_bytes || 108389192,
-            download_total_bytes: data?.model_bytes || 108389192,
+            model_name: data.model_name,
+            model_bytes: data.model_bytes,
+            installed_bytes: data.model_bytes,
+            download_total_bytes: data.model_bytes,
             supported: true,
-            device_summary: `Local Engine · ${data?.device ? data.device.toUpperCase() : "CPU"} Inference`,
+            device_summary: `Local Engine · ${data.device.toUpperCase()} Inference`,
             compatibility_reason: null,
-          };
-          publish(webStatus);
+          });
         })
-        .catch(() => {
-          if (!active) return;
-          const fallbackStatus: DictationStatus = {
-            recording: false,
-            model_installed: true,
-            model_verified: true,
-            test_passed: true,
-            download_in_progress: false,
-            model_name: "Moonshine Tiny (English)",
-            model_bytes: 108389192,
-            installed_bytes: 108389192,
-            download_total_bytes: 108389192,
-            supported: true,
-            device_summary: "Local Engine · CPU Inference",
-            compatibility_reason: null,
-          };
-          publish(fallbackStatus);
+        .catch((statusError) => {
+          if (active) setError(voiceError(statusError));
         });
     }
 

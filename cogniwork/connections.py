@@ -26,6 +26,8 @@ import json
 import threading
 from pathlib import Path
 
+from .jsonfile import read_json_object, write_text_atomic
+
 
 class PersonaConnectionStore:
     """``{persona_id: {connector: bool}}`` — the per-persona default on/off for each connector."""
@@ -38,7 +40,7 @@ class PersonaConnectionStore:
 
     def _load(self) -> None:
         if self.path and self.path.is_file():
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = read_json_object(self.path)
             self._rows = {
                 pid: {str(c): bool(v) for c, v in (row or {}).items()}
                 for pid, row in data.get("personas", {}).items()
@@ -48,7 +50,8 @@ class PersonaConnectionStore:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        write_text_atomic(
+            self.path,
             json.dumps({"personas": self._rows}, indent=2),
             encoding="utf-8",
         )
@@ -111,7 +114,7 @@ class SessionConnectionStore:
 
     def _load(self) -> None:
         if self.path and self.path.is_file():
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = read_json_object(self.path)
             self._rows = {
                 sid: {str(c): bool(v) for c, v in (row or {}).items()}
                 for sid, row in data.get("sessions", {}).items()
@@ -121,7 +124,8 @@ class SessionConnectionStore:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        write_text_atomic(
+            self.path,
             json.dumps({"sessions": self._rows}, indent=2),
             encoding="utf-8",
         )

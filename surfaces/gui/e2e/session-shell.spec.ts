@@ -10,17 +10,16 @@ test("top-left cluster renders only while the sidebar is collapsed", async ({ pa
 
   // Expanded sidebar owns those actions — no duplicate cluster.
   await expect(page.locator(".sidebar")).toBeVisible();
-  await expect(page.getByTestId("topbar-cluster")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Expand sidebar" })).toHaveCount(0);
 
   // Collapse → the cluster appears with all three actions; the floating reveal button does NOT
   // double up on the session surface (the cluster's sidebar button replaces it).
   await page.keyboard.press("Meta+b");
-  const cluster = page.getByTestId("topbar-cluster");
-  await expect(cluster).toBeVisible();
-  await expect(cluster.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+  const cluster = page.locator(".main-topbar");
+  await expect(cluster.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
   await expect(cluster.getByRole("button", { name: "New session" })).toBeVisible();
   await expect(cluster.getByRole("button", { name: "Search" })).toBeVisible();
-  await expect(page.locator(".nav-reveal-btn")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Show sidebar" })).toHaveCount(0);
 
   // The cluster's search opens the command-palette overlay.
   await cluster.getByRole("button", { name: "Search" }).click();
@@ -28,9 +27,9 @@ test("top-left cluster renders only while the sidebar is collapsed", async ({ pa
   await page.keyboard.press("Escape");
 
   // The cluster's sidebar button docks the nav back — and the cluster leaves with it.
-  await cluster.getByRole("button", { name: "Show sidebar" }).click();
+  await cluster.getByRole("button", { name: "Expand sidebar" }).click();
   await expect(page.locator(".app")).not.toHaveClass(/nav-collapsed/);
-  await expect(page.getByTestId("topbar-cluster")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Expand sidebar" })).toHaveCount(0);
 });
 
 test("facts subtitle: absent on a fresh session, model-only after the first turn, inert", async ({

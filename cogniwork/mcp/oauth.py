@@ -193,18 +193,21 @@ async def _refuse_callback() -> tuple[str, str | None]:
 async def _wait_for_callback() -> tuple[str, str | None]:
     global _pending, _expected_state
     if _pending is not None and not _pending.done():
-        _pending.cancel()  # a stale flow lost its browser tab; the new one wins
-    _pending = asyncio.get_running_loop().create_future()
+        # a stale flow lost its browser tab; the new one wins
+        _pending.set_exception(RuntimeError("replaced by a newer sign-in"))
+    mine = _pending = asyncio.get_running_loop().create_future()
     try:
-        return await asyncio.wait_for(_pending, timeout=FLOW_TIMEOUT_SECONDS)
+        return await asyncio.wait_for(mine, timeout=FLOW_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         raise RuntimeError(
             "sign-in timed out — the browser window was not completed in "
             f"{FLOW_TIMEOUT_SECONDS // 60} minutes"
         )
     finally:
-        _pending = None
-        _expected_state = None  # don't let this flow's state gate the next one
+        # Already handed over when a newer flow replaced this one or the callback arrived.
+        if _pending is mine or _pending is None:
+            _pending = None
+            _expected_state = None  # don't let this flow's state gate the next one
 
 
 def build_auth(

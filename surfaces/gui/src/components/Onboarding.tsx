@@ -16,7 +16,7 @@ const TOOL_ROWS = [
   { name: "hubspot", benefit: "Keep the CRM current", detail: "HubSpot — update deals, log notes, prep calls." },
   { name: "attio", benefit: "Track every relationship", detail: "Attio — search records, read timelines, log notes." },
 ];
-const TOOLS_SOON = ["gmail", "google_calendar"];
+const TOOLS_GOOGLE = ["gmail", "google_calendar"];
 
 export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery") => void }) {
   const [step, setStep] = useState(0);
@@ -42,7 +42,6 @@ export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery") => 
 
   // -- step 2: connect your everyday tools (§39 two-state page) -------------------
   const [connectors, setConnectors] = useState<Connector[]>([]);
-  const [pendingTool, setPendingTool] = useState<string | null>(null);
 
   // Poll while on the tools page
   useEffect(() => {
@@ -51,16 +50,9 @@ export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery") => 
       getConnectors().then(setConnectors).catch(() => {});
     };
     load();
-    const fast = pendingTool !== null;
-    const t = setInterval(load, fast ? 750 : 3000);
+    const t = setInterval(load, 3000);
     return () => clearInterval(t);
-  }, [step, pendingTool]);
-
-  // The poll flips the card to ✓ when the consent lands.
-  useEffect(() => {
-    if (pendingTool && connectors.find((c) => c.name === pendingTool)?.connected)
-      setPendingTool(null);
-  }, [connectors, pendingTool]);
+  }, [step]);
 
 
 
@@ -136,11 +128,8 @@ export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery") => 
         )}
 
         {step === 1 && (
-          /* §41 (owner design, 2026-07-19, supersedes §39's card gallery): BENEFIT ROWS are
-             the connect surface — one row set, two states, ZERO layout shift. Pre-sign-in the
-             rows make the case and a pinned band asks for sign-in; after sign-in the band's
-             slot keeps its place but flips to a green congrats, and every row grows a quiet
-             Connect pill. The gated Google pair is ONE combined grayed row. */
+          /* Benefit rows: what each connection gets you and whether it is connected. Connecting
+             happens on the Connectors page. The Google pair is one grayed row. */
           <section data-testid="ob-step-tools" className="flex-1 min-h-0 flex flex-col">
             <h1 className="text-[19px] font-semibold">Connect your everyday tools</h1>
             <p className="text-[13px] text-muted mt-0.5 mb-3">
@@ -170,10 +159,10 @@ export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery") => 
                   </div>
                 );
               })}
-              {/* The gated Google pair: one combined grayed row, both states (§41). */}
-              <div className="flex items-center gap-3 py-2" data-testid="ob-tool-google-soon">
+              {/* Google needs extra setup, so the pair shares one grayed row. */}
+              <div className="flex items-center gap-3 py-2" data-testid="ob-tool-google">
                 <span className="flex gap-1.5 opacity-40 grayscale">
-                  {TOOLS_SOON.map((n) => {
+                  {TOOLS_GOOGLE.map((n) => {
                     const c = connectors.find((x) => x.name === n);
                     return c ? <ConnectorBadge key={n} connector={c} size={28} title={c.title} /> : null;
                   })}
@@ -183,16 +172,12 @@ export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery") => 
                     Gmail &amp; Google Calendar
                   </span>
                   <span className="block text-[12px] text-faint truncate">
-                    Coming soon — pending Google&rsquo;s app verification.
+                    Needs your own Google credentials — set up on the Connectors page.
                   </span>
                 </span>
 
               </div>
             </div>
-
-
-
-            {/* One footer button, one slot: quiet skip pre-sign-in, black Next after. */}
             <div className="flex items-center mt-3.5">
                 <button
                   className="ml-auto px-6 py-2 rounded-md bg-ink text-panel text-[13px] shrink-0"

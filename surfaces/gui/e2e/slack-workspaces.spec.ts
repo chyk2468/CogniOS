@@ -1,6 +1,6 @@
 // The Slack detail page (M3.6, UX-DECISIONS §21): one group per workspace with
 // People / Waiting / Listening rows, add-workspace via the header-button MODAL
-// (One click | Manual), per-workspace disconnect (stop-relaying-only), and the
+// (Socket Mode tokens), per-workspace disconnect (stop-relaying-only), and the
 // manual Socket-Mode card so neither connect path regresses.
 import { expect } from "@playwright/test";
 import { test } from "./fixtures";
@@ -24,31 +24,12 @@ test("lists every connected workspace as its own group", async ({ page }) => {
   await expect(page.getByTestId("slack-workspace-T2AC")).toContainText("No one allowed yet");
 });
 
-test("Add workspace opens the modal; signed out shows the sign-in hint, signed in installs", async ({
-  page,
-}) => {
+test("Add workspace opens the Socket Mode token form", async ({ page }) => {
   await openSlackPage(page);
   await page.getByTestId("add-workspace-btn").click();
   const modal = page.getByTestId("add-connection-modal");
-  await expect(modal).toContainText("Sign in to CogniOS Cloud"); // signed out
-  // Manual pane is right there too — both modes, one entry point
-  await modal.getByTestId("modal-pane-manual").click();
   await expect(modal.getByPlaceholder("Bot token · xoxb-…")).toBeVisible();
-  await page.keyboard.press("Escape");
-
-  // sign in from the list's cloud strip, then install one-click
-  await page.getByTestId("connectors-breadcrumb").click();
-  await page.getByTestId("account-row").click();
-  await page.getByTestId("account-sign-in").click();
-  await expect(page.getByTestId("account-row")).toContainText("Rohit", { timeout: 10_000 });
-  await page.getByTestId("connector-slack").click();
-  await page.getByTestId("add-workspace-btn").click();
-  await page.getByTestId("modal-add-to-slack").click();
-  // the mock completes the browser install instantly; the page's poll shows it
-  await expect(page.getByTestId("slack-workspace-T3NEW")).toContainText("new-workspace", {
-    timeout: 10_000,
-  });
-  await expect(page.getByTestId("slack-workspace-T1DL")).toBeVisible(); // existing ones stay
+  await expect(modal.getByRole("button", { name: "Connect", exact: true })).toBeDisabled();
 });
 
 test("disconnect removes one workspace and keeps the rest relaying", async ({ page }) => {

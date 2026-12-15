@@ -12,6 +12,8 @@ import json
 import threading
 from pathlib import Path
 
+from .jsonfile import read_json_object, write_text_atomic
+
 
 class UnattendedRegistry:
     def __init__(self, path: str | Path | None = None) -> None:
@@ -19,13 +21,13 @@ class UnattendedRegistry:
         self._lock = threading.Lock()
         self._flags: dict[str, bool] = {}
         if self.path and self.path.is_file():
-            self._flags = dict(json.loads(self.path.read_text(encoding="utf-8")))
+            self._flags = read_json_object(self.path)
 
     def _save(self) -> None:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._flags, indent=2), encoding="utf-8")
+        write_text_atomic(self.path, json.dumps(self._flags, indent=2), encoding="utf-8")
 
     def is_unattended(self, session_id: str) -> bool:
         return bool(self._flags.get(session_id, False))

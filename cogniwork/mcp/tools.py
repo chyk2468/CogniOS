@@ -10,6 +10,7 @@ explicit OpenAI schema built straight from the MCP `inputSchema` for fidelity.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -71,7 +72,15 @@ def build_callables(
 
         def _invoke(_remote: str = remote, **kwargs: Any) -> Any:
             future = asyncio.run_coroutine_threadsafe(call_async(_remote, kwargs), loop)
-            return future.result(timeout)
+            try:
+                return future.result(timeout)
+            except concurrent.futures.TimeoutError as exc:
+                if not future.done():
+                    future.cancel()
+                    raise TimeoutError(
+                        f"MCP tool '{_remote}' did not finish within {timeout:.0f}s"
+                    ) from exc
+                raise
 
         # We attach the schema + metadata explicitly (rather than via `ai.tool`, which would
         # try to derive a schema from this `**kwargs` wrapper): the registry reads both attrs.

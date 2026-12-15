@@ -29,7 +29,6 @@ from cogniwork.connectors.integration_tools import make_integration_tools
 from cogniwork.events import EventType
 from cogniwork.permissions import Mode
 from cogniwork.providers import AssistantTurn, ModelCapabilities, ProviderClient, ToolCall
-from cogniwork.providers.base import TokenUsage
 from cogniwork.secrets import SecretStore
 
 MOCK_EMAILS = {
@@ -536,3 +535,44 @@ def test_end_to_end_workflow(secrets, tmp_path):
     assert "Today's Email Summary" in final_text
     assert "Q3 Financial Performance Report" in final_text
     assert "Enterprise Login Incident" in final_text
+
+
+# -----------------------------------------------------------------------------
+# Test 11: the completion check is scoped to one turn and gives up when refused
+# -----------------------------------------------------------------------------
+def test_recovery_is_bounded_and_does_not_leak_into_later_turns(secrets, tmp_path):
+    class RefusingProvider(ProviderClient):
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, *, model, messages, tools=None, **settings):
+            self.calls += 1
+            if self.calls == 1:
+                args = {"query": "after:2026/08/30"}
+                return AssistantTurn(
+                    tool_calls=[ToolCall(id="s1", name="gmail_search_messages", arguments=args)]
+                )
+            return AssistantTurn(text="You have 4 emails.")
+
+        def capabilities(self, model):
+            return ModelCapabilities()
+
+    provider = RefusingProvider()
+    engine = build_engine(
+        agent=cogniwork_agent(),
+        workspace=tmp_path,
+        provider=provider,
+        secrets=secrets,
+        model="gpt-5.5",
+        mode=Mode.AUTO,
+    )
+
+    async def _turn(text):
+        async for _ in engine.run(text):
+            pass
+
+    with patch("cogniwork.connectors.integration_tools._request", side_effect=fake_gmail_request):
+        asyncio.run(_turn("How many mails today?"))
+        assert provider.calls == 3  # search, answer, one nudge — then accepted
+        asyncio.run(_turn("Thanks. What is 2 + 2?"))
+    assert provider.calls == 4  # the old search must not be dragged into a new question

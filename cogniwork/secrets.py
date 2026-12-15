@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .jsonfile import read_json_object, replace_file
+
 _REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -103,7 +105,7 @@ def write_private_text(path: str | Path, content: str) -> Path:
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_text(content, encoding="utf-8")
     _restrict_to_user(tmp, is_dir=False)
-    os.replace(tmp, target)
+    replace_file(tmp, target)
     return target
 
 
@@ -191,7 +193,11 @@ class SecretStore:
             _restrict_to_user(self.path.parent, is_dir=True)
         except OSError:
             pass
+        if self.path.is_file():
+            # `_read` treats a damaged file as empty; keep the original recoverable
+            # rather than replacing every saved credential with just this one.
+            read_json_object(self.path)
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps(store, indent=2), encoding="utf-8")
         _restrict_to_user(tmp, is_dir=False)
-        os.replace(tmp, self.path)
+        replace_file(tmp, self.path)

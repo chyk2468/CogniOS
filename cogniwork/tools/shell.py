@@ -17,11 +17,12 @@ session state is preserved.
 Background tasks (`run_shell` with `run_in_background`) get their own detached process —
 NOT the persistent shell — so a dev server can run while the session keeps working. They
 are deliberately not killed by `close()` (which the timeout-recovery path calls); they end
-when they exit or via `shell_task_kill`.
+when they exit, via `shell_task_kill`, or with the session itself (`shutdown()`).
 """
 
 from __future__ import annotations
 
+import base64
 import os
 import queue
 import signal
@@ -50,6 +51,22 @@ _NONINTERACTIVE_ENV = {
     "PYTHONUNBUFFERED": "1",
     "PIP_NO_INPUT": "1",
 }
+if _IS_WINDOWS:
+    # A piped Python child otherwise writes the legacy ANSI code page, which can't
+    # represent most Unicode and would not match the UTF-8 we decode below.
+    _NONINTERACTIVE_ENV["PYTHONIOENCODING"] = "utf-8"
+
+# Make PowerShell (and the native programs it launches) exchange UTF-8 with us. Guarded:
+# assigning the console encoding throws when the process has no console at all.
+_PS_UTF8 = (
+    "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } "
+    "catch {}; $OutputEncoding = New-Object System.Text.UTF8Encoding $false"
+)
+
+
+def _ps_encoded(command: str) -> str:
+    """The `-EncodedCommand` form (base64 UTF-16LE): immune to quoting and code pages."""
+    return base64.b64encode(command.encode("utf-16-le")).decode("ascii")
 
 
 class Executor(ABC):
@@ -65,11 +82,19 @@ class Executor(ABC):
     def background_kill(self, task_id: str) -> dict[str, Any]:
         return {"error": "background execution is not supported by this executor"}
 
+    def background_running(self, task_id: str) -> bool:
+        """Whether this executor is still running the background task `task_id`."""
+        return False
+
     def interrupt(self) -> None:  # pragma: no cover - default no-op
         pass
 
     def close(self) -> None:  # pragma: no cover - default no-op
         pass
+
+    def shutdown(self) -> None:
+        """Release everything, background tasks included: the session is going away."""
+        self.close()
 
 
 class _BackgroundTask:
@@ -80,7 +105,19 @@ class _BackgroundTask:
         self.id = task_id
         self.command = command
         if _IS_WINDOWS:
-            argv = ["powershell.exe", "-NoProfile", "-Command", command]
+            argv = [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-OutputFormat",
+                "Text",
+                "-EncodedCommand",
+                _ps_encoded(
+                    f"$ProgressPreference='SilentlyContinue'; {_PS_UTF8}\n{command}"
+                ),
+            ]
             spawn_kwargs: dict[str, Any] = {
                 "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
             }
@@ -94,6 +131,8 @@ class _BackgroundTask:
             stderr=subprocess.STDOUT,
             cwd=cwd,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
             env=env,
             **spawn_kwargs,
@@ -195,26 +234,36 @@ class LocalExecutor(Executor):
             stderr=subprocess.STDOUT,
             cwd=self.cwd,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
             env=self._env,
             **spawn_kwargs,
         )
         self._queue: queue.Queue[str | None] = queue.Queue()
-        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        # Bound to THIS process and queue: after a respawn, the previous shell's reader
+        # must not deliver its EOF sentinel into the new shell's queue.
+        self._reader = threading.Thread(
+            target=self._read_loop, args=(self._proc, self._queue), daemon=True
+        )
         self._reader.start()
 
         if self._is_windows and self._proc.stdin is not None:
-            # Silence the REPL prompt so it never pollutes captured command output.
+            # Silence the REPL prompt and progress bars so they never pollute captured
+            # command output, and switch both directions to UTF-8.
             self._proc.stdin.write("function prompt { '' }\n")
+            self._proc.stdin.write("$ProgressPreference = 'SilentlyContinue'\n")
+            self._proc.stdin.write(_PS_UTF8 + "\n")
             self._proc.stdin.flush()
 
-    def _read_loop(self) -> None:
+    @staticmethod
+    def _read_loop(proc: subprocess.Popen, out: queue.Queue[str | None]) -> None:
         try:
-            assert self._proc.stdout is not None
-            for line in self._proc.stdout:
-                self._queue.put(line)
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                out.put(line)
         finally:
-            self._queue.put(None)  # EOF sentinel
+            out.put(None)  # EOF sentinel
 
     def run(self, command: str, timeout: float | None = None) -> dict[str, Any]:
         if self._proc.poll() is not None:
@@ -229,9 +278,14 @@ class LocalExecutor(Executor):
         timeout = timeout or self.default_timeout
         self._abort.clear()
         # Run the command, then emit a marker line with exit code + cwd.
-        self._proc.stdin.write(command + "\n")
-        self._proc.stdin.write(self._trailer())
-        self._proc.stdin.flush()
+        try:
+            self._proc.stdin.write(self._wrap(command) + "\n")
+            self._proc.stdin.write(self._trailer())
+            self._proc.stdin.flush()
+        except OSError as exc:  # the shell died between the poll above and the write
+            return self._result(
+                command, None, "", timed_out=False, error=f"shell not running: {exc}"
+            )
 
         deadline = time.monotonic() + timeout
         interrupted = False
@@ -336,6 +390,15 @@ class LocalExecutor(Executor):
             "truncated": truncated,
         }
 
+    def background_running(self, task_id: str) -> bool:
+        task = self._bg_tasks.get(task_id)
+        return task is not None and task.proc.poll() is None
+
+    def shutdown(self) -> None:
+        for task in list(self._bg_tasks.values()):
+            task.kill()
+        self.close()
+
     def background_kill(self, task_id: str) -> dict[str, Any]:
         task = self._bg_tasks.get(task_id)
         if task is None:
@@ -351,16 +414,36 @@ class LocalExecutor(Executor):
             "exit_code": task.proc.poll(),
         }
 
+    def _wrap(self, command: str) -> str:
+        """The text actually sent to the shell for `command`.
+
+        PowerShell's `-Command -` reads stdin line by line: a multi-line block needs an
+        extra blank line before it runs, and an unbalanced quote swallows our trailer and
+        wedges the session until the timeout. Shipping the command as one base64 line that
+        is compiled and dot-sourced (so variables persist) avoids both, and keeps any
+        Unicode intact. A command that throws never reaches the status line, hence the
+        `$false` preset."""
+        if not self._is_windows:
+            return command
+        body = f"{command}\n$global:__cw_ok = $?"
+        payload = base64.b64encode(body.encode("utf-8")).decode("ascii")
+        return (
+            "$global:__cw_ok = $false; $global:LASTEXITCODE = 0; "
+            ". ([scriptblock]::Create([System.Text.Encoding]::UTF8.GetString("
+            f"[System.Convert]::FromBase64String('{payload}'))))"
+        )
+
     def _trailer(self) -> str:
         """Command appended after each user command. Emits one line `<marker> <exit> <cwd>`
         parsed by `_parse_exit_code` / `_parse_cwd`. Reads the exit status of the *preceding*
         command, so it must run as its own statement right after it."""
         if self._is_windows:
-            # PowerShell: `$?` is the success bool; `$LASTEXITCODE` is the exit code of the
-            # last native program. Success → 0; else the program's code, falling back to 1.
+            # PowerShell: `$__cw_ok` is the command's own `$?` (captured by `_wrap`);
+            # `$LASTEXITCODE` is the exit code of the last native program. Success → 0;
+            # else the program's code, falling back to 1.
             return (
                 f'"`n{self._marker} '
-                f"$(if ($?) {{0}} else {{ if ($LASTEXITCODE) {{$LASTEXITCODE}} else {{1}} }}) "
+                f"$(if ($global:__cw_ok) {{0}} else {{ if ($LASTEXITCODE) {{$LASTEXITCODE}} else {{1}} }}) "
                 f'$($PWD.Path)"\n'
             )
         return f'printf "\\n%s %s %s\\n" "{self._marker}" "$?" "$PWD"\n'

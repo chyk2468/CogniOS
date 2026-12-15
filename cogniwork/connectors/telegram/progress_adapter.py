@@ -10,7 +10,6 @@ import asyncio
 import logging
 import os
 import time
-from typing import Any
 
 from .client import TelegramClient, split_telegram_message
 from .events import AgentProgressEvent
@@ -127,9 +126,10 @@ class TelegramProgressAdapter:
         self._pending_flush = asyncio.create_task(_delayed())
 
     async def _flush_edit_locked(self) -> None:
-        if self._pending_flush is not None and not self._pending_flush.done():
-            self._pending_flush.cancel()
-            self._pending_flush = None
+        pending, self._pending_flush = self._pending_flush, None
+        # The delayed flush runs through here too and must not cancel itself before sending.
+        if pending is not None and pending is not asyncio.current_task():
+            pending.cancel()
 
         text = self.latest_text
         if not text or text == self._last_sent_text:

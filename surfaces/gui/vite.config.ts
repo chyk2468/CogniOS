@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import fs from "node:fs";
 import os from "node:os";
@@ -39,30 +39,47 @@ function readSidecarToken(state: string, port = 8765): string {
   return "";
 }
 
+/** Authenticate proxied calls with the sidecar's current launch token. It is read per request,
+ * because every server restart mints a new one, and stays in this process: the page never sees it.
+ * Requests another site's page makes to this dev server are forwarded without the token. */
+function authenticated(target: string, ws = false): ProxyOptions {
+  const sameSite = (headers: { origin?: string; host?: string }) =>
+    !headers.origin || headers.origin.split("://")[1] === headers.host;
+  return {
+    target,
+    ws,
+    changeOrigin: true,
+    configure: (proxy) => {
+      const sign = (
+        proxyReq: { setHeader: (name: string, value: string) => void },
+        req: { headers: { origin?: string; host?: string } },
+      ) => {
+        const token = sameSite(req.headers) && readSidecarToken(resolveStateDir());
+        if (token) proxyReq.setHeader("X-CogniOS-Token", token);
+      };
+      proxy.on("proxyReq", sign);
+      proxy.on("proxyReqWs", sign);
+    },
+  };
+}
+
 // `base: "./"` makes built asset URLs relative, so the bundle loads from the `tauri://`
 // origin in the desktop shell (absolute `/assets` 404s there); a server-hosted build is
 // unaffected. Dev runs on a fixed port (1420) with strictPort so the Tauri webview always
 // loads the vite instance Tauri itself spawns (a drifting port would make the window load a
 // stale/other server). `tauri.conf.json` devUrl must match this.
-export default defineConfig(({ command }) => {
-  let devToken = "";
-  if (command === "serve") {
-    devToken = readSidecarToken(resolveStateDir());
-  }
-  return {
-    base: "./",
-    plugins: [react()],
-    server: {
-      port: 1420,
-      strictPort: true,
-      proxy: {
-        "/v1": { target: "http://127.0.0.1:8765", changeOrigin: true },
-        "/ws": { target: "ws://127.0.0.1:8765", ws: true, changeOrigin: true },
-      },
+export default defineConfig({
+  base: "./",
+  plugins: [react()],
+  server: {
+    port: 1420,
+    strictPort: true,
+    proxy: {
+      "/v1": authenticated("http://127.0.0.1:8765"),
+      "/ws": authenticated("ws://127.0.0.1:8765", true),
     },
-    define: { __COGNIWORK_DEV_TOKEN__: JSON.stringify(devToken) },
-    // Tauri CLI looks for these; harmless for the browser build.
-    clearScreen: false,
-    envPrefix: ["VITE_", "TAURI_"],
-  };
+  },
+  // Tauri CLI looks for these; harmless for the browser build.
+  clearScreen: false,
+  envPrefix: ["VITE_", "TAURI_"],
 });

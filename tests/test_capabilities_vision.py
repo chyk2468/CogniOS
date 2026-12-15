@@ -19,7 +19,6 @@ from cogniwork.agents.chat import chat_agent
 from cogniwork.attachments import build_user_content
 from cogniwork.providers import (
     AssistantTurn,
-    ModelCapabilities,
     ProviderClient,
     capabilities_for,
 )

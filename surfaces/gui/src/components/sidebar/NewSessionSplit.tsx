@@ -1,3 +1,4 @@
+import { useEscape } from "../../useEscape";
 import { useState } from "react";
 import type { Persona } from "../../api";
 import { Icon } from "../Icon";
@@ -17,6 +18,7 @@ export function NewSessionSplit({
   onManage: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  useEscape(() => setOpen(false), open);
   const enabled = (personas || []).filter((p) => p.enabled);
   const solo = personas !== null && enabled.length <= 1;
 

@@ -440,7 +440,9 @@ function PersonPicker({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setOpen(false);
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              setOpen(false);
             }}
           />
           <div className="max-h-56 overflow-y-auto py-1">

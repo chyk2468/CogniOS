@@ -1,3 +1,4 @@
+import { useEscape } from "../useEscape";
 import { useState } from "react";
 import { Icon } from "./Icon";
 
@@ -19,6 +20,7 @@ interface Props {
 
 export function Dropdown({ prefix, value, options, onChange, align = "left", className }: Props) {
   const [open, setOpen] = useState(false);
+  useEscape(() => setOpen(false), open);
   const current = options.find((o) => o.value === value);
   const label = (prefix ? `${prefix}: ` : "") + (current?.label || value);
   return (
