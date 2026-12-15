@@ -98,13 +98,13 @@ def _enabled_connector_tools(secrets: SecretStore) -> tuple[set[str], set[str]]:
 You need Python 3.10+, Node.js 22.12+ and Git LFS (for the offline voice model, about 108 MB). On Windows, run these in Git Bash:
 
 ```bash
-git clone --recurse-submodules https://github.com/chyk2468/CogniOS.git
+git clone https://github.com/chyk2468/CogniOS.git
 cd CogniOS
 bash packaging/setup_dev_env.sh
 ./start_cognios.bat
 ```
 
-Already cloned without the submodules? Run `git submodule update --init`.
+The setup script also downloads the voice model. `cognios-action-flow` is a separate private project; CogniOS runs without it.
 
 ## 📁 Project Structure
 

@@ -19,7 +19,7 @@ git -C "$ROOT" submodule update --init stt/moonshine-tiny # offline voice model
 # aisuite comes in as a regular dependency (git-pinned in pyproject.toml until
 # the next PyPI release).
 "$BIN/python" -m pip install --quiet --upgrade pip
-"$BIN/python" -m pip install --quiet -e "$ROOT[messaging,dev]"
+(cd "$ROOT" && "$BIN/python" -m pip install --quiet -e ".[messaging,dev]") # pip on Windows rejects /c/... paths
 
 "$BIN/python" -c 'import aisuite, cogniwork' # fail loudly if the wiring broke
 echo "Ready: $VENV"
